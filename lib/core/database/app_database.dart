@@ -197,6 +197,27 @@ class AppDatabase extends _$AppDatabase {
         .get();
   }
 
+  /// 导出用：一次性取回「记录 -> 标签」的映射
+  ///
+  /// 每条记录可能有 0 个或多个标签，这里按 recordId 聚合。
+  /// 刻意不用 join 把标签拼进记录查询里 —— join 会让同一条记录重复出现，
+  /// 使用时长会被重复累计，导出的统计口径就错了。
+  Future<Map<int, List<RecordLabelInfo>>> getRecordLabelsMap() async {
+    final rows = await (select(recordLabelMappings).join([
+      innerJoin(userLabels, userLabels.id.equalsExp(recordLabelMappings.labelId)),
+    ])).get();
+
+    final map = <int, List<RecordLabelInfo>>{};
+    for (final row in rows) {
+      final mapping = row.readTable(recordLabelMappings);
+      final label = row.readTable(userLabels);
+      map
+          .putIfAbsent(mapping.recordId, () => <RecordLabelInfo>[])
+          .add(RecordLabelInfo(name: label.name, isEffective: label.isEffective));
+    }
+    return map;
+  }
+
   Future<List<AppUsageRecord>> getRecordsByDate(DateTime date) {
     final start = DateTime(date.year, date.month, date.day);
     final end = start.add(const Duration(days: 1));
@@ -1237,3 +1258,11 @@ class AppDatabase extends _$AppDatabase {
 final databaseProvider = Provider<AppDatabase>((ref) {
   throw UnimplementedError('Override in main');
 });
+
+/// 导出时使用的轻量标签信息（只保留分析需要的两个字段）
+class RecordLabelInfo {
+  final String name;
+  final bool isEffective;
+
+  const RecordLabelInfo({required this.name, required this.isEffective});
+}

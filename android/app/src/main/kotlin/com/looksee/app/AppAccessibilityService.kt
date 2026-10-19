@@ -423,7 +423,9 @@ class AppAccessibilityService : AccessibilityService() {
             db.insertUsageRecord(
                 packageName = packageName,
                 appName = appName,
-                appCategory = "other",
+                // 目标窗口内的记录必须带上真实类别，否则后续只能靠用户手工
+                // 打标签才能算出专注率，无法作为客观指标
+                appCategory = AppCategoryClassifier.classify(packageName),
                 startTime = startTimeUnix,
                 endTime = endTimeUnix,
                 duration = duration,

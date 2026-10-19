@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart';
 import '../database/app_database.dart';
 import '../utils/app_logger.dart';
+import 'app_category.dart';
 
 // 通过 MethodChannel 调用 Android 原生 UsageStats API
 class UsageStatsService {
@@ -121,7 +122,7 @@ class UsageStatsService {
       validRecords.add(AppUsageRecordsCompanion.insert(
         packageName: item['packageName'] as String? ?? '',
         appName: item['appName'] as String? ?? '未知应用',
-        appCategory: Value(_classifyByPackageName(item['packageName'] as String? ?? '')),
+        appCategory: Value(AppCategory.classify(item['packageName'] as String? ?? '')),
         startTime: startTime,
         endTime: endTime,
         duration: duration,
@@ -131,59 +132,6 @@ class UsageStatsService {
     }
 
     return validRecords;
-  }
-
-  // ✅ 基于包名的智能分类识别
-  String _classifyByPackageName(String packageName) {
-    final lower = packageName.toLowerCase();
-    
-    if (lower.contains('qq') || lower.contains('com.tencent.mobileqq') ||
-        lower.contains('wechat') || lower.contains('com.tencent.wework') ||
-        lower.contains('social') || lower.contains('whatsapp') ||
-        lower.contains('telegram') || lower.contains('messenger') ||
-        lower.contains('discord') || lower.contains('slack')) {
-      return 'social';
-    }
-    if (lower.contains('video') || lower.contains('youtube') || 
-        lower.contains('tiktok') || lower.contains('douyin') ||
-        lower.contains('com.ss.android.ugc') ||
-        lower.contains('com.tiktok') ||
-        lower.contains('bilibili') || lower.contains('netflix') ||
-        lower.contains('youku') || lower.contains('iqiyi') ||
-        lower.contains('vimeo')) {
-      return 'video';
-    }
-    if (lower.contains('game') ||
-        lower.contains('minecraft') || lower.contains('roblox') ||
-        lower.contains('pubg') || lower.contains('com.tencent.tmgp')) {
-      return 'game';
-    }
-    if (lower.contains('news') || lower.contains('reddit') ||
-        lower.contains('twitter') || lower.contains('x.com') ||
-        lower.contains('zhihu')) {
-      return 'news';
-    }
-    if (lower.contains('productivity') || lower.contains('office') ||
-        lower.contains('docs') || lower.contains('sheets') ||
-        lower.contains('notion') || lower.contains('trello') ||
-        lower.contains('asana') || lower.contains('jira') ||
-        lower.contains('gmail') || lower.contains('mail') ||
-        lower.contains('outlook') || lower.contains('drive') ||
-        lower.contains('dropbox')) {
-      return 'productivity';
-    }
-    if (lower.contains('music') || lower.contains('spotify') ||
-        lower.contains('soundcloud') || lower.contains('apple.music') ||
-        lower.contains('qq.music') || lower.contains('netease') ||
-        lower.contains('audio')) {
-      return 'audio';
-    }
-    if (lower.contains('shop') || lower.contains('taobao') ||
-        lower.contains('amazon') || lower.contains('ebay') ||
-        lower.contains('mall') || lower.contains('shopping')) {
-      return 'shopping';
-    }
-    return 'other';
   }
 }
 

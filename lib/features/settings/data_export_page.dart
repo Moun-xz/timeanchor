@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'dart:io';
 import 'dart:convert';
 import '../../core/database/app_database.dart';
+import '../../core/services/app_category.dart';
 
 /// 数据导出页面
 class DataExportPage extends ConsumerWidget {
@@ -89,6 +90,13 @@ class DataExportPage extends ConsumerWidget {
     );
   }
 
+  /// CSV 单元格转义：统一加双引号，内部引号翻倍。
+  /// 不加转义时，App 名称里出现逗号（例如「微信,分身」）会把一行拆成两列。
+  static String _cell(String value) {
+    final escaped = value.replaceAll('"', '""');
+    return '"$escaped"';
+  }
+
   /// 导出为 CSV 格式
   Future<void> _exportCSV(BuildContext context, WidgetRef ref, ThemeData theme) async {
     try {
@@ -119,29 +127,64 @@ class DataExportPage extends ConsumerWidget {
         ),
       );
 
-      // 获取所有记录
+      // 获取记录、目标与标签映射
       final records = await db.getAllRecords();
+      final goals = await db.getAllGoals();
+      final labelMap = await db.getRecordLabelsMap();
+
+      final goalTitleById = <int, String>{
+        for (final g in goals) g.id: g.title,
+      };
+
+      // 按开始时间升序，便于直接做时间序列分析
+      final sorted = [...records]
+        ..sort((a, b) => a.startTime.compareTo(b.startTime));
 
       // 生成 CSV 内容
       final csv = [
-        'App名称,包名,开始时间,结束时间,时长(分钟)',
-        ...records.map((r) => [
-          '"${r.appName}"',
-          r.packageName,
-          DateFormat('yyyy-MM-dd HH:mm:ss').format(
-            DateTime.fromMillisecondsSinceEpoch(r.startTime),
-          ),
-          DateFormat('yyyy-MM-dd HH:mm:ss').format(
-            DateTime.fromMillisecondsSinceEpoch(r.endTime),
-          ),
-          (r.duration / 60000).toStringAsFixed(2),
-        ].join(',')),
+        '记录ID,日期,App名称,包名,类别,类别码,开始时间,结束时间,时长(分钟),时长(秒),数据轨,目标ID,目标名称,标签,是否有效,启动次数',
+        ...sorted.map((r) {
+          final labels = labelMap[r.id] ?? const <RecordLabelInfo>[];
+          final goalId = r.goalId;
+
+          // 历史数据里目标轨的类别可能落在 other，导出时按包名补判一次，
+          // 保证早期采集的数据也能进入分类统计
+          final category =
+              (r.appCategory.isEmpty || r.appCategory == AppCategory.other)
+                  ? AppCategory.classify(r.packageName)
+                  : r.appCategory;
+
+          final effectiveText = labels.isEmpty
+              ? '未标注'
+              : (labels.any((l) => l.isEffective) ? '是' : '否');
+
+          return [
+            '${r.id}',
+            _cell(DateFormat('yyyy-MM-dd').format(r.date)),
+            _cell(r.appName),
+            _cell(r.packageName),
+            _cell(AppCategory.labelOf(category)),
+            _cell(category),
+            _cell(DateFormat('yyyy-MM-dd HH:mm:ss')
+                .format(DateTime.fromMillisecondsSinceEpoch(r.startTime))),
+            _cell(DateFormat('yyyy-MM-dd HH:mm:ss')
+                .format(DateTime.fromMillisecondsSinceEpoch(r.endTime))),
+            (r.duration / 60000).toStringAsFixed(2),
+            (r.duration / 1000).toStringAsFixed(3),
+            _cell(goalId == null ? '全天统计' : '目标监控'),
+            goalId == null ? '' : '$goalId',
+            _cell(goalId == null ? '' : (goalTitleById[goalId] ?? '')),
+            _cell(labels.map((l) => l.name).join('|')),
+            _cell(effectiveText),
+            '${r.launchCount}',
+          ].join(',');
+        }),
       ].join('\n');
 
       // 保存文件
       final directory = await getApplicationDocumentsDirectory();
       final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-      final file = File('${directory.path}/looksee_export_$timestamp.csv');
+      final file = File('${directory.path}/timeanchor_export_$timestamp.csv');
       await file.writeAsString(csv);
 
       // 关闭加载对话框
@@ -204,27 +247,49 @@ class DataExportPage extends ConsumerWidget {
       final records = await db.getAllRecords();
       final goals = await db.getAllGoals();
       final labels = await db.getAllLabels();
+      final labelMap = await db.getRecordLabelsMap();
 
       // 生成 JSON 内容
       final json = {
         'exportTime': DateTime.now().toIso8601String(),
-        'version': '1.0.0',
+        'version': '1.1.0',
         'data': {
-          'records': records.map((r) => {
-            'id': r.id,
-            'appName': r.appName,
-            'packageName': r.packageName,
-            'startTime': DateTime.fromMillisecondsSinceEpoch(r.startTime).toIso8601String(),
-            'endTime': DateTime.fromMillisecondsSinceEpoch(r.endTime).toIso8601String(),
-            'duration': r.duration,
-            'date': r.date.toIso8601String(),
+          'records': records.map((r) {
+            final recordLabels = labelMap[r.id] ?? const <RecordLabelInfo>[];
+            final category =
+                (r.appCategory.isEmpty || r.appCategory == AppCategory.other)
+                    ? AppCategory.classify(r.packageName)
+                    : r.appCategory;
+            return {
+              'id': r.id,
+              'appName': r.appName,
+              'packageName': r.packageName,
+              'appCategory': category,
+              'appCategoryLabel': AppCategory.labelOf(category),
+              'track': r.goalId == null ? 'usage_stats' : 'goal_monitor',
+              'goalId': r.goalId,
+              'startTime': DateTime.fromMillisecondsSinceEpoch(r.startTime).toIso8601String(),
+              'endTime': DateTime.fromMillisecondsSinceEpoch(r.endTime).toIso8601String(),
+              'duration': r.duration,
+              'date': r.date.toIso8601String(),
+              'launchCount': r.launchCount,
+              'labels': recordLabels.map((l) => l.name).toList(),
+              'isEffective': recordLabels.isEmpty
+                  ? null
+                  : recordLabels.any((l) => l.isEffective),
+            };
           }).toList(),
           'goals': goals.map((g) => {
             'id': g.id,
             'title': g.title,
+            'description': g.description,
             'plannedDuration': g.plannedDuration,
             'actualDuration': g.actualDuration,
             'status': g.status,
+            'completed': g.completed,
+            'userNote': g.userNote,
+            'aiReviewText': g.aiReviewText,
+            'aiReviewFeedback': g.aiReviewFeedback,
             'startTime': DateTime.fromMillisecondsSinceEpoch(g.startTime).toIso8601String(),
             'endTime': g.endTime != null ? DateTime.fromMillisecondsSinceEpoch(g.endTime!).toIso8601String() : null,
             'createdAt': g.createdAt.toIso8601String(),
@@ -246,7 +311,7 @@ class DataExportPage extends ConsumerWidget {
       // 保存文件
       final directory = await getApplicationDocumentsDirectory();
       final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-      final file = File('${directory.path}/looksee_export_$timestamp.json');
+      final file = File('${directory.path}/timeanchor_export_$timestamp.json');
       await file.writeAsString(jsonString);
 
       // 关闭加载对话框
