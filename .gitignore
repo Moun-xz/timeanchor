@@ -1,4 +1,5 @@
 # Flutter/Dart
+# 应用项目需提交 pubspec.lock 以锁定依赖版本（库项目才忽略）
 .dart_tool/
 .flutter-plugins
 .flutter-plugins-dependencies
@@ -6,7 +7,6 @@
 .pub-cache/
 .pub/
 build/
-pubspec.lock
 
 # Android
 android/.gradle/
