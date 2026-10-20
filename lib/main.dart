@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'core/theme/app_theme.dart';
 import 'core/database/app_database.dart';
-import 'core/utils/app_logger.dart';
+import 'core/services/maintenance_service.dart';
 import 'features/timeline/timeline_page.dart';
 import 'features/stats/stats_page.dart';
 import 'features/goals/goal_tracking_page.dart';
@@ -14,29 +14,8 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 初始化中文日期本地化数据
   await initializeDateFormatting('zh_CN', null);
-  // 初始化数据库
+  // 数据库采用懒连接，构造本身不做 IO
   final db = AppDatabase();
-
-  // ✅ 清理重复的 DailyStats 数据
-  try {
-    await db.cleanupDuplicateDailyStats();
-  } catch (e) {
-    AppLogger.error('Error cleaning up duplicate stats: $e', null, null, 'Database');
-  }
-
-  // ✅ 清理无效的使用记录（startTime >= endTime）
-  try {
-    await db.cleanupInvalidUsageRecords();
-  } catch (e) {
-    AppLogger.error('Error cleaning up invalid usage records: $e', null, null, 'Database');
-  }
-
-  // ✅ 重新计算历史统计数据（修复 DailyStats 数据）
-  try {
-    await db.refreshAllDailyStats();
-  } catch (e) {
-    AppLogger.error('Error recalculating daily stats: $e', null, null, 'Database');
-  }
 
   runApp(
     ProviderScope(
@@ -46,6 +25,13 @@ void main() async {
       child: const TimeAnchorApp(),
     ),
   );
+
+  // 数据维护改到首帧之后异步执行。
+  // 之前这三件事（去重、清脏数据、重算统计）是 runApp() 之前同步 await 的，
+  // 记录一多就会先白屏几秒才出界面。
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    MaintenanceService.runIfDue(db);
+  });
 }
 
 class TimeAnchorApp extends ConsumerWidget {

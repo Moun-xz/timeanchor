@@ -10,6 +10,7 @@ import '../stats/stats_page.dart';
 import 'goal_report_page.dart';
 import 'distraction_heatmap_page.dart';
 import 'goal_stats_trend_page.dart';
+import 'widgets/permission_status_banner.dart';
 
 /// 目标管理页面
 class GoalTrackingPage extends ConsumerStatefulWidget {
@@ -167,7 +168,10 @@ class _GoalTrackingPageState extends ConsumerState<GoalTrackingPage> with Widget
             ),
           ),
 
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
+
+          // 权限未开时常驻提示：原来只有一次性弹窗，点「暂不开启」后就彻底静默
+          const PermissionStatusBanner(),
 
           // 目标列表
           Expanded(

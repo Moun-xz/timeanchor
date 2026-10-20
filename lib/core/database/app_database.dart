@@ -461,14 +461,16 @@ class AppDatabase extends _$AppDatabase {
     int effectiveTime = 0;
     int entertainTime = 0;
     final labeledRecordIds = <int>{};
+    // ✅ 先按 id 建索引：原实现在映射循环里对 records 做线性查找，
+    //    复杂度是 O(映射数 × 记录数)，数据一多就是卡顿主因
+    final recordById = <int, AppUsageRecord>{for (final r in records) r.id: r};
 
     for (final row in mappings) {
       final label = row.readTable(userLabels);
       final mapping = row.readTable(recordLabelMappings);
       // ✅ 如果找不到对应记录（数据不一致），跳过而不是用 records.first 兜底
-      final matchingRecords = records.where((r) => r.id == mapping.recordId).toList();
-      if (matchingRecords.isEmpty) continue;
-      final record = matchingRecords.first;
+      final record = recordById[mapping.recordId];
+      if (record == null) continue;
       labeledRecordIds.add(mapping.recordId);
       if (label.isEffective) {
         effectiveTime += record.duration;
@@ -511,6 +513,35 @@ class AppDatabase extends _$AppDatabase {
     AppLogger.info('Refreshed ${recordsByDate.length} daily stats', 'DB');
   }
 
+  /// 只重算最近 [days] 天的统计数据（启动维护用）。
+  ///
+  /// 与 [refreshAllDailyStats] 的区别：这里只 SELECT date 一列来确定需要重算的
+  /// 日期，不把整张 app_usage_records 读进内存。记录攒多了以后，
+  /// 全量版本会随数据量线性变慢，而它以前是挂在冷启动路径上的。
+  Future<void> refreshRecentDailyStats({int days = 7}) async {
+    if (days <= 0) return;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final from = today.subtract(Duration(days: days - 1));
+
+    final rows = await (selectOnly(appUsageRecords)
+          ..addColumns([appUsageRecords.date])
+          ..where(appUsageRecords.date.isBiggerOrEqualValue(from)))
+        .get();
+
+    final dates = <DateTime>{};
+    for (final row in rows) {
+      final d = row.read(appUsageRecords.date);
+      if (d == null) continue;
+      dates.add(DateTime(d.year, d.month, d.day));
+    }
+
+    for (final date in dates) {
+      await refreshDailyStat(date);
+    }
+    AppLogger.info('Refreshed ${dates.length} recent daily stats', 'DB');
+  }
+
   Future<void> cleanupDuplicateDailyStats() async {
     AppLogger.info('Cleaning up duplicate DailyStats...', 'DB');
     final allStats = await select(dailyStats).get();
@@ -537,36 +568,41 @@ class AppDatabase extends _$AppDatabase {
       final stats = entry.value;
       stats.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       final toDelete = stats.skip(1).map((s) => s.id).toList();
+      if (toDelete.isEmpty) continue;
       AppLogger.debug('Date $date: keeping newest, deleting ${toDelete.length}', 'DB');
-      for (final id in toDelete) {
-        await (delete(dailyStats)..where((t) => t.id.equals(id))).go();
-        totalDeleted++;
-      }
+      // ✅ 一天只发一条 DELETE，而不是逐条执行
+      await (delete(dailyStats)..where((t) => t.id.isIn(toDelete))).go();
+      totalDeleted += toDelete.length;
     }
     AppLogger.info('Deleted $totalDeleted duplicate records', 'DB');
   }
 
-  Future<void> cleanupInvalidUsageRecords() async {
+  Future<int> cleanupInvalidUsageRecords() async {
     AppLogger.info('Cleaning up invalid usage records...', 'DB');
-    final allRecords = await select(appUsageRecords).get();
-    AppLogger.debug('Total AppUsageRecords count: ${allRecords.length}', 'DB');
-    if (allRecords.isEmpty) {
-      AppLogger.debug('No usage records found, nothing to clean', 'DB');
-      return;
-    }
-    int totalDeleted = 0;
+
+    // ✅ 只查主键，不把整张表读进内存
+    final invalidRows = await (selectOnly(appUsageRecords)
+          ..addColumns([appUsageRecords.id])
+          ..where(appUsageRecords.startTime
+              .isBiggerOrEqual(appUsageRecords.endTime)))
+        .get();
+
     final toDelete = <int>[];
-    for (final record in allRecords) {
-      if (record.startTime >= record.endTime) {
-        toDelete.add(record.id);
-        AppLogger.warning('Invalid record: id=${record.id}, app=${record.appName}', 'DB');
-      }
+    for (final row in invalidRows) {
+      final id = row.read(appUsageRecords.id);
+      if (id != null) toDelete.add(id);
     }
-    for (final id in toDelete) {
-      await (delete(appUsageRecords)..where((t) => t.id.equals(id))).go();
-      totalDeleted++;
+
+    if (toDelete.isEmpty) {
+      AppLogger.debug('No invalid records found, nothing to clean', 'DB');
+      return 0;
     }
-    AppLogger.info('Deleted $totalDeleted invalid records', 'DB');
+
+    // ✅ 一条 DELETE 处理完，而不是逐条执行
+    final deleted =
+        await (delete(appUsageRecords)..where((t) => t.id.isIn(toDelete))).go();
+    AppLogger.info('Deleted $deleted invalid records', 'DB');
+    return deleted;
   }
 
   // ===== 目标 CRUD =====
