@@ -1179,9 +1179,9 @@ class _AiReviewSectionState extends State<_AiReviewSection> {
   }
 
   Future<void> _startReview() async {
-    // 检查 API Key
-    final apiKey = await LlmService.getApiKey();
-    if (apiKey == null || apiKey.isEmpty) {
+    // 有代理地址，或用户自己配了 Key，都可以开始
+    final ready = await LlmService.isReady();
+    if (!ready) {
       if (!mounted) return;
       _showApiKeyDialog();
       return;
@@ -1252,7 +1252,7 @@ class _AiReviewSectionState extends State<_AiReviewSection> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              '请输入阿里云百炼 API Key\n（dashscope.aliyuncs.com 控制台获取）',
+              'AI 复盘需要连接智能服务。\n当前版本未内置服务地址，可填入自己的阿里云百炼 API Key 直接使用。',
               style: TextStyle(fontSize: 13),
             ),
             const SizedBox(height: 12),
