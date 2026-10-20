@@ -5,18 +5,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// 大模型复盘服务。
 ///
-/// 两条通道，优先走代理：
+/// 三条通道，按优先级：
 ///
-/// 1. **统一代理**（推荐，也是默认）：请求发到我们自己的一层转发服务，
-///    由服务端持有百炼密钥。客户端不需要任何配置，装上就能用——
-///    这对"评委会不会真的点开 AI 复盘"很关键。
-///    代理地址通过编译期常量注入：`--dart-define=LLM_PROXY_URL=https://...`，
-///    也可以在设置页临时覆盖（方便调试）。
+/// 1. **统一代理**：请求发到自己的转发服务，由服务端持密钥。
+///    地址通过 `--dart-define=LLM_PROXY_URL=https://...` 注入。
 ///
-/// 2. **直连百炼**（兜底）：用户自己填了 API Key 时生效，
-///    相当于保留了一条不依赖我们服务器的通路。
+/// 2. **用户自填 Key**：设置页里填了百炼 Key 就用它，方便用户带自己账号。
 ///
-/// 代理只做透传，返回的仍然是标准 OpenAI SSE 格式，所以下面的解析逻辑两条通道共用。
+/// 3. **编译期内置密钥**：`--dart-define=LLM_API_KEY=sk-xxx` 注入。
+///    演示/评审版本用这条，让用户零配置就能用 AI 复盘。
+///    注意它可被反编译提取，应单独申请并设额度上限。
+///
+/// 代理只做透传，返回的仍是标准 OpenAI SSE 格式，所以解析逻辑三条通道共用。
 class LlmService {
   LlmService._();
 
@@ -30,6 +30,18 @@ class LlmService {
   /// 编译期注入的代理地址；为空表示未部署代理。
   static const String _builtinProxyUrl = String.fromEnvironment(
     'LLM_PROXY_URL',
+    defaultValue: '',
+  );
+
+  /// 编译期注入的内置密钥。
+  ///
+  /// 用途：演示/评审版本让用户无需配置即可使用 AI 复盘。
+  /// 通过 `--dart-define=LLM_API_KEY=sk-xxx` 传入，**不写进代码库**。
+  ///
+  /// 注意：APK 可被反编译提取，所以这个 key 应当单独申请、设置额度上限，
+  /// 不要与自己的主账号共用。正式产品应改为服务端代理。
+  static const String _builtinApiKey = String.fromEnvironment(
+    'LLM_API_KEY',
     defaultValue: '',
   );
 
@@ -70,10 +82,11 @@ class LlmService {
     }
   }
 
-  /// 当前是否可用：有代理，或用户自己配了 Key。
+  /// 当前是否可用：有代理，或内置密钥，或用户自己配了 Key。
   static Future<bool> isReady() async {
     final proxy = await getProxyUrl();
     if (proxy.isNotEmpty) return true;
+    if (_builtinApiKey.isNotEmpty) return true;
     final key = await getApiKey();
     return key != null && key.isNotEmpty;
   }
@@ -91,7 +104,10 @@ class LlmService {
     String model = _defaultModel,
   }) async* {
     final proxyUrl = await getProxyUrl();
-    final apiKey = await getApiKey();
+    final userKey = await getApiKey();
+    // 通道优先级：代理 > 用户自填 > 编译期内置
+    final apiKey =
+        (userKey != null && userKey.isNotEmpty) ? userKey : _builtinApiKey;
 
     final String endpoint;
     final Map<String, String> headers = {
@@ -102,7 +118,7 @@ class LlmService {
     if (proxyUrl.isNotEmpty) {
       endpoint = proxyUrl;
       headers['X-Client'] = 'timeanchor-android/1.0';
-    } else if (apiKey != null && apiKey.isNotEmpty) {
+    } else if (apiKey.isNotEmpty) {
       endpoint = _directUrl;
       headers['Authorization'] = 'Bearer $apiKey';
     } else {
