@@ -101,74 +101,7 @@ class _GoalTrackingPageState extends ConsumerState<GoalTrackingPage> with Widget
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 顶部标题栏
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-            child: Row(
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '目标',
-                      style: theme.textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    Text(
-                      '设定目标，追踪专注',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
-                      ),
-                    ),
-                  ],
-                ),
-                const Spacer(),
-                // 目标统计趋势按钮
-                IconButton(
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const GoalStatsTrendPage(),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.analytics_outlined),
-                  style: IconButton.styleFrom(
-                    backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.1),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // 分心热力图按钮
-                IconButton(
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const DistractionHeatmapPage(),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.local_fire_department_outlined),
-                  style: IconButton.styleFrom(
-                    backgroundColor: AppTheme.warningColor.withValues(alpha: 0.1),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // 创建目标按钮
-                IconButton(
-                  onPressed: () => _showCreateGoalDialog(context, ref),
-                  icon: const Icon(Icons.add_rounded),
-                  style: IconButton.styleFrom(
-                    backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.1),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 12),
+          _buildHeader(context, theme),
 
           // 权限未开时常驻提示：原来只有一次性弹窗，点「暂不开启」后就彻底静默
           const PermissionStatusBanner(),
@@ -188,28 +121,233 @@ class _GoalTrackingPageState extends ConsumerState<GoalTrackingPage> with Widget
     );
   }
 
-  Widget _buildEmpty(BuildContext context, ThemeData theme) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+  Widget _buildHeader(BuildContext context, ThemeData theme) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 18, 16, 14),
+      child: Row(
         children: [
-          Icon(
-            Icons.flag_outlined,
-            size: 64,
-            color: theme.colorScheme.onSurface.withValues(alpha: 0.2),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '目标',
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '设定目标，追踪专注',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: AppTheme.textTertiary,
+                  ),
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: 16),
-          Text(
-            '暂无目标',
-            style: theme.textTheme.titleMedium?.copyWith(
-              color: theme.colorScheme.onSurface.withValues(alpha: 0.4),
+          _headerAction(
+            icon: Icons.analytics_outlined,
+            tooltip: '目标趋势',
+            color: AppTheme.primaryColor,
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const GoalStatsTrendPage()),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _headerAction(
+            icon: Icons.local_fire_department_outlined,
+            tooltip: '分心热力图',
+            color: AppTheme.warningColor,
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const DistractionHeatmapPage()),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _headerAction(
+            icon: Icons.add_rounded,
+            tooltip: '新建目标',
+            color: AppTheme.primaryColor,
+            solid: true,
+            onTap: () => _showCreateGoalDialog(context, ref),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 顶部三个动作按钮：统一 40x40 圆角方块，替代原来大小不一的圆形 IconButton。
+  Widget _headerAction({
+    required IconData icon,
+    required String tooltip,
+    required Color color,
+    required VoidCallback onTap,
+    bool solid = false,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: solid ? color : color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: Icon(
+              icon,
+              size: 20,
+              color: solid ? Colors.white : color,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 空状态。
+  /// 原来是一个居中的大图标 + 两行灰字，占满整屏却什么也没说；
+  /// 现在改成「主行动卡 + 三步说明」，新用户第一眼就知道该点哪里。
+  Widget _buildEmpty(BuildContext context, ThemeData theme) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
+      children: [
+        _buildHeroCard(context, theme),
+        const SizedBox(height: 22),
+        Text(
+          '它会怎么工作',
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 10),
+        _buildStep(
+          theme,
+          index: '01',
+          title: '设定一段目标',
+          desc: '给出时长和意图，例如「写代码 2 小时」',
+        ),
+        const SizedBox(height: 8),
+        _buildStep(
+          theme,
+          index: '02',
+          title: '自动记录切换',
+          desc: '这段时间里每次切到别的 App，都会被记下时刻',
+        ),
+        const SizedBox(height: 8),
+        _buildStep(
+          theme,
+          index: '03',
+          title: '结束后看复盘',
+          desc: '分心发生在第几分钟、被哪个 App 带走，一目了然',
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHeroCard(BuildContext context, ThemeData theme) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppTheme.primaryColor,
+        borderRadius: BorderRadius.circular(AppTheme.radiusLg),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 22, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+            ),
+            child: const Icon(Icons.flag_rounded, color: Colors.white, size: 22),
+          ),
+          const SizedBox(height: 18),
+          const Text(
+            '开始一段专注',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              height: 1.3,
             ),
           ),
           const SizedBox(height: 8),
           Text(
-            '点击右上角创建一个新目标',
+            '设定时长，这段时间里每一次应用切换都会被记下来，结束后给你一份只针对这段时间的复盘。',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.82),
+              fontSize: 13,
+              height: 1.65,
+            ),
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: () => _showCreateGoalDialog(context, ref),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: AppTheme.primaryDeep,
+              ),
+              child: const Text('创建第一个目标'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStep(
+    ThemeData theme, {
+    required String index,
+    required String title,
+    required String desc,
+  }) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceColor,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: AppTheme.borderColor),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            index,
             style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurface.withValues(alpha: 0.3),
+              color: AppTheme.primaryColor,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.5,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  desc,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: AppTheme.textSecondary,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -219,7 +357,7 @@ class _GoalTrackingPageState extends ConsumerState<GoalTrackingPage> with Widget
 
   Widget _buildGoalList(List<Goal> goals, ThemeData theme, WidgetRef ref) {
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
       itemCount: goals.length,
       itemBuilder: (context, index) {
         final goal = goals[index];
@@ -439,10 +577,10 @@ class _GoalCardState extends ConsumerState<_GoalCard> {
     Color progressColor;
     if (widget.goal.actualDuration != null && widget.goal.plannedDuration > 0) {
       completionRate = (widget.goal.actualDuration! / widget.goal.plannedDuration).clamp(0, 1);
-      if (completionRate != null && completionRate >= 1) {
+      if (completionRate >= 1) {
         progressColor = AppTheme.successColor;
-      } else if (completionRate != null && completionRate >= 0.8) {
-        progressColor = theme.colorScheme.primary;
+      } else if (completionRate >= 0.8) {
+        progressColor = AppTheme.primaryColor;
       } else {
         progressColor = AppTheme.warningColor;
       }
@@ -451,7 +589,7 @@ class _GoalCardState extends ConsumerState<_GoalCard> {
     }
 
     return Card(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: const EdgeInsets.only(bottom: 10),
       child: InkWell(
         onTap: () {
           // 点击卡片跳转到目标报告页面
@@ -462,9 +600,9 @@ class _GoalCardState extends ConsumerState<_GoalCard> {
             ),
           );
         },
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
