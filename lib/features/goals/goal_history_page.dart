@@ -101,14 +101,14 @@ class _SingleSessionHint extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.timeline_outlined,
-                size: 64, color: theme.colorScheme.onSurface.withOpacity(0.3)),
+                size: 64, color: theme.colorScheme.onSurface.withValues(alpha: 0.3)),
             const SizedBox(height: 16),
             Text('只完成了一次', style: theme.textTheme.titleMedium),
             const SizedBox(height: 8),
             Text(
               '再完成一次「${session.goal.title}」，这里就会出现进步趋势图',
               style: theme.textTheme.bodyMedium
-                  ?.copyWith(color: theme.colorScheme.onSurface.withOpacity(0.5)),
+                  ?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.5)),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 24),
@@ -316,10 +316,10 @@ class _InsightCard extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: theme.colorScheme.primaryContainer.withOpacity(0.45),
+        color: theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: theme.colorScheme.primary.withOpacity(0.2),
+          color: theme.colorScheme.primary.withValues(alpha: 0.2),
         ),
       ),
       child: Row(
@@ -370,7 +370,7 @@ class _FocusRateChart extends StatelessWidget {
           drawVerticalLine: false,
           horizontalInterval: 25,
           getDrawingHorizontalLine: (value) => FlLine(
-            color: theme.colorScheme.onSurface.withOpacity(0.08),
+            color: theme.colorScheme.onSurface.withValues(alpha: 0.08),
             strokeWidth: 1,
           ),
         ),
@@ -385,7 +385,7 @@ class _FocusRateChart extends StatelessWidget {
                 '${v.toInt()}%',
                 style: TextStyle(
                   fontSize: 10,
-                  color: theme.colorScheme.onSurface.withOpacity(0.5),
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
                 ),
               ),
             ),
@@ -403,7 +403,7 @@ class _FocusRateChart extends StatelessWidget {
                     '第${v.toInt()}次',
                     style: TextStyle(
                       fontSize: 10,
-                      color: theme.colorScheme.onSurface.withOpacity(0.5),
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
                     ),
                   ),
                 );
@@ -436,8 +436,8 @@ class _FocusRateChart extends StatelessWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  theme.colorScheme.primary.withOpacity(0.2),
-                  theme.colorScheme.primary.withOpacity(0.0),
+                  theme.colorScheme.primary.withValues(alpha: 0.2),
+                  theme.colorScheme.primary.withValues(alpha: 0.0),
                 ],
               ),
             ),
@@ -487,7 +487,7 @@ class _DurationChart extends StatelessWidget {
           drawVerticalLine: false,
           horizontalInterval: maxY / 4,
           getDrawingHorizontalLine: (value) => FlLine(
-            color: theme.colorScheme.onSurface.withOpacity(0.08),
+            color: theme.colorScheme.onSurface.withValues(alpha: 0.08),
             strokeWidth: 1,
           ),
         ),
@@ -502,7 +502,7 @@ class _DurationChart extends StatelessWidget {
                 v.toInt().toString(),
                 style: TextStyle(
                   fontSize: 10,
-                  color: theme.colorScheme.onSurface.withOpacity(0.5),
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
                 ),
               ),
             ),
@@ -519,7 +519,7 @@ class _DurationChart extends StatelessWidget {
                     '第${sessions[idx].index}次',
                     style: TextStyle(
                       fontSize: 10,
-                      color: theme.colorScheme.onSurface.withOpacity(0.5),
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
                     ),
                   ),
                 );
@@ -542,7 +542,7 @@ class _DurationChart extends StatelessWidget {
                   begin: Alignment.bottomCenter,
                   end: Alignment.topCenter,
                   colors: [
-                    theme.colorScheme.primary.withOpacity(0.5),
+                    theme.colorScheme.primary.withValues(alpha: 0.5),
                     theme.colorScheme.primary,
                   ],
                 ),
@@ -596,9 +596,9 @@ class _StatCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.08),
+        color: color.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withOpacity(0.2)),
+        border: Border.all(color: color.withValues(alpha: 0.2)),
       ),
       child: Column(
         children: [
@@ -615,7 +615,7 @@ class _StatCard extends StatelessWidget {
           Text(
             label,
             style: theme.textTheme.labelSmall?.copyWith(
-              color: theme.colorScheme.onSurface.withOpacity(0.55),
+              color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
             ),
           ),
         ],
@@ -654,10 +654,10 @@ class _SessionTile extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withOpacity(0.4),
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
         borderRadius: BorderRadius.circular(12),
         border: isBest
-            ? Border.all(color: const Color(0xFFFFB74D).withOpacity(0.6))
+            ? Border.all(color: const Color(0xFFFFB74D).withValues(alpha: 0.6))
             : null,
       ),
       child: Row(
@@ -667,7 +667,7 @@ class _SessionTile extends StatelessWidget {
             width: 32,
             height: 32,
             decoration: BoxDecoration(
-              color: theme.colorScheme.primary.withOpacity(0.1),
+              color: theme.colorScheme.primary.withValues(alpha: 0.1),
               shape: BoxShape.circle,
             ),
             alignment: Alignment.center,
@@ -698,7 +698,7 @@ class _SessionTile extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 6, vertical: 1),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFFFB74D).withOpacity(0.2),
+                          color: const Color(0xFFFFB74D).withValues(alpha: 0.2),
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: const Text(
@@ -717,7 +717,7 @@ class _SessionTile extends StatelessWidget {
                 Text(
                   '时长 ${fmtDuration(session.totalMs)}',
                   style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurface.withOpacity(0.55),
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
                   ),
                 ),
               ],
@@ -739,7 +739,7 @@ class _SessionTile extends StatelessWidget {
                 '专注率',
                 style: TextStyle(
                   fontSize: 10,
-                  color: theme.colorScheme.onSurface.withOpacity(0.45),
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.45),
                 ),
               ),
             ],
@@ -768,7 +768,7 @@ class _StatBadge extends StatelessWidget {
                 ?.copyWith(fontWeight: FontWeight.bold)),
         Text(label,
             style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurface.withOpacity(0.55))),
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.55))),
       ],
     );
   }

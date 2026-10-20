@@ -816,7 +816,7 @@ class _LabelManagerPageState extends ConsumerState<_LabelManagerPage> {
               await db.addLabel(
                 UserLabelsCompanion(
                   name: Value(name),
-                  color: Value(_selectedColor.value),
+                  color: Value(_selectedColor.toARGB32()),
                 ),
               );
 
