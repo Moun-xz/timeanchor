@@ -14,6 +14,47 @@
 
 区别于手机自带的屏幕时间统计（被动汇总全天），时光锚是**主动的、以目标为粒度**的精确记录。
 
+## 产品截图
+
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/screenshots/01-create-goal.jpg" width="240" alt="创建目标"><br>
+      <b>创建目标</b><br>
+      <sub>倒计时 / 自由计时，设定目标标题与预计时长；开始后按目标窗口记录。</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/screenshots/02-timeline.jpg" width="240" alt="活动记录时间轴"><br>
+      <b>活动记录时间轴</b><br>
+      <sub>全天使用概览与应用甘特条，按学习 / 工作 / 网课筛选，支持手动同步最近 7 天。</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/screenshots/03-stats.jpg" width="240" alt="今日应用统计"><br>
+      <b>今日应用统计</b><br>
+      <sub>应用使用分布与排行，快速看到时间集中在哪些应用。</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/screenshots/04-heatmap.jpg" width="240" alt="分心热力图"><br>
+      <b>分心热力图</b><br>
+      <sub>按小时与星期聚合分心时长，定位最容易被打断的时段。</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/screenshots/05-ai.jpg" width="240" alt="小智 AI 复盘"><br>
+      <b>小智 · 多轮追问</b><br>
+      <sub>基于使用数据生成今日洞察，并支持连续追问与应用集中度分析。</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/screenshots/06-settings.jpg" width="240" alt="设置与权限"><br>
+      <b>设置与权限</b><br>
+      <sub>深色 / 浅色主题、使用记录权限、可选无障碍增强与后台保护状态。</sub>
+    </td>
+  </tr>
+</table>
+
+> 截图使用演示数据，仅用于展示界面与功能路径；实际数据取决于设备授权与使用记录。
+
 ## 核心功能
 
 - **目标管理**：创建专注目标，支持自由计时和定时两种模式
