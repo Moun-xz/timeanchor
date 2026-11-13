@@ -7,7 +7,8 @@ import '../core/utils/app_logger.dart';
 /// 存储配置 Provider
 /// 用于管理数据库和导出数据的存储路径
 
-final sharedPreferencesProvider = FutureProvider<SharedPreferences>((ref) async {
+final sharedPreferencesProvider =
+    FutureProvider<SharedPreferences>((ref) async {
   return SharedPreferences.getInstance();
 });
 
@@ -29,23 +30,23 @@ Future<String> _getDefaultStoragePath() async {
 /// 存储路径 Provider
 final storagePathProvider = FutureProvider<String>((ref) async {
   final prefs = await ref.watch(sharedPreferencesProvider.future);
-  
+
   // 首先尝试读取保存的路径
   final savedPath = prefs.getString(_storagePathKey);
   if (savedPath != null && await Directory(savedPath).exists()) {
     AppLogger.debug('Using saved storage path: $savedPath', 'Storage');
     return savedPath;
   }
-  
+
   // 否则使用默认路径并保存
   final defaultPath = await _getDefaultStoragePath();
-  
+
   // 确保路径存在
   final dir = Directory(defaultPath);
   if (!await dir.exists()) {
     await dir.create(recursive: true);
   }
-  
+
   // 保存默认路径（这次不出错的话就记住它）
   try {
     await prefs.setString(_storagePathKey, defaultPath);
@@ -92,14 +93,15 @@ class StoragePathNotifier extends StateNotifier<AsyncValue<String>> {
       AppLogger.debug('Storage path updated: $newPath', 'Storage');
       return true;
     } catch (e) {
-      AppLogger.error('Failed to update storage path: $e', null, null, 'Storage');
+      AppLogger.error(
+          'Failed to update storage path: $e', null, null, 'Storage');
       state = AsyncValue.error(e, StackTrace.current);
       return false;
     }
   }
 }
 
-final storagePathStateProvider = 
+final storagePathStateProvider =
     StateNotifierProvider<StoragePathNotifier, AsyncValue<String>>((ref) {
   return StoragePathNotifier(ref);
 });

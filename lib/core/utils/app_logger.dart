@@ -27,7 +27,8 @@ class AppLogger {
   }
 
   /// 错误日志（仅在 Debug 模式输出）
-  static void error(String message, [Object? error, StackTrace? stackTrace, String? tag]) {
+  static void error(String message,
+      [Object? error, StackTrace? stackTrace, String? tag]) {
     assert(() {
       final prefix = tag != null ? '❌ [$tag] ' : '❌ ';
       debugPrint('$prefix$message');

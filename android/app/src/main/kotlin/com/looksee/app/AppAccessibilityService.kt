@@ -2,6 +2,7 @@ package com.looksee.app
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.content.SharedPreferences
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import java.text.SimpleDateFormat
@@ -36,6 +38,9 @@ class AppAccessibilityService : AccessibilityService() {
         private const val TAG = "AppAccessibilityService"
         const val PREFS_NAME = "accessibility_prefs"
         const val KEY_ACTIVE_GOAL = "active_goal_id"
+        // MainActivity 在切换目标时附带旧目标 ID。SharedPreferences 监听器可能先于
+        // 广播触发，旧 ID 不能被覆盖，否则结束目标时最后一段记录无法归属。
+        const val KEY_PREVIOUS_ACTIVE_GOAL = "previous_active_goal_id"
         // 服务存活时间戳：onServiceConnected 写入，心跳刷新，onDestroy 清除
         const val KEY_SERVICE_ALIVE_TS = "service_alive_ts"
         // 本地广播 Action，由 MainActivity 发出，Service 监听
@@ -61,6 +66,9 @@ class AppAccessibilityService : AccessibilityService() {
     private var prefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     // ✅ 本地广播接收器：接收 MainActivity 发出的 goal 变更通知
     private var goalChangedReceiver: BroadcastReceiver? = null
+    // ✅ 熄屏/亮屏接收器：熄屏时必须结束当前片段，否则心跳会把锁屏时间
+    // 继续记到上一个 App 头上。
+    private var screenReceiver: BroadcastReceiver? = null
     // ✅ 广播设置 goalId 的时间戳，用于保护广播值不被 SP sync 覆盖
     // 广播是即时通知，SP 的 apply() 是异步的，在短时间内 SP 可能还没落盘
     private var lastBroadcastSetTimeMs: Long = 0L
@@ -90,6 +98,9 @@ class AppAccessibilityService : AccessibilityService() {
         val goalId = activeGoalId ?: return
         val pkg = currentPackageName ?: return
         if (currentStartTime <= 0) return
+        // 锁屏期间不应算作任何 App 的使用时间。SCREEN_OFF 正常会触发
+        // finishCurrentRecord，这里再兜一层，防止某些 ROM 漏发广播。
+        if (!isScreenInteractive()) return
 
         val now = System.currentTimeMillis()
         val duration = now - currentStartTime
@@ -106,6 +117,64 @@ class AppAccessibilityService : AccessibilityService() {
         )
         // 重置计时起点，避免下次切换时重复计入这段时间
         currentStartTime = now
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isInteractive ?: true
+        } catch (e: Exception) {
+            // 读取失败时按亮屏处理，避免把正常记录全部吞掉。
+            true
+        }
+    }
+
+    private fun isKeyguardLocked(): Boolean {
+        return try {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            km?.isKeyguardLocked ?: false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** 锁屏/亮屏后，从当前时刻继续给当前 App 计时，锁屏时间不计入。 */
+    private fun resumeTrackingFromNow() {
+        if (activeGoalId != null && currentPackageName != null) {
+            currentStartTime = System.currentTimeMillis()
+        }
+    }
+
+    /**
+     * 结束当前片段并清空追踪状态。
+     *
+     * 心跳只切分片段并继续记录；本方法用于目标真正结束或直接切换到新目标，
+     * 必须把最后一段落库，不能让最多 2 分钟的记录停在内存里。
+     */
+    private fun finishCurrentRecord(goalId: Int?, clearTracking: Boolean = true) {
+        if (goalId == null) return
+        val pkg = currentPackageName
+        if (pkg != null && currentStartTime > 0) {
+            val now = System.currentTimeMillis()
+            val duration = now - currentStartTime
+            if (duration >= 5000) {
+                Log.d(
+                    TAG,
+                    "Saving final goal record: goal=$goalId, package=$pkg, duration=${duration}ms"
+                )
+                saveUsageRecord(
+                    packageName = pkg,
+                    startTime = currentStartTime,
+                    endTime = now,
+                    duration = duration,
+                    goalId = goalId
+                )
+            }
+        }
+        if (clearTracking) {
+            currentPackageName = null
+            currentStartTime = 0
+        }
     }
 
     override fun onServiceConnected() {
@@ -133,7 +202,27 @@ class AppAccessibilityService : AccessibilityService() {
                 if (intent?.action == ACTION_GOAL_CHANGED) {
                     val newGoalId = intent.getIntExtra(KEY_ACTIVE_GOAL, -1)
                     val resolved = if (newGoalId == -1) null else newGoalId
-                    Log.d(TAG, "✅ Goal changed via broadcast: $activeGoalId -> $resolved")
+                    val previousGoalId = intent.getIntExtra(
+                        KEY_PREVIOUS_ACTIVE_GOAL,
+                        activeGoalId ?: -1
+                    )
+                    val previousResolved =
+                        if (previousGoalId == -1) null else previousGoalId
+
+                    Log.d(
+                        TAG,
+                        "✅ Goal changed via broadcast: $previousResolved -> $resolved"
+                    )
+
+                    // 结束目标或直接切换到另一个目标前，先把当前片段归到旧目标。
+                    if (previousResolved != null && previousResolved != resolved) {
+                        // 直接替换目标时保留当前 App 名称，随后从此刻开始为新目标计时。
+                        finishCurrentRecord(
+                            previousResolved,
+                            clearTracking = resolved == null
+                        )
+                    }
+
                     activeGoalId = resolved
                     // ✅ 记录广播设置时间，防止后续 syncActiveGoalFromPrefs() 把值覆盖回去
                     lastBroadcastSetTimeMs = System.currentTimeMillis()
@@ -145,14 +234,14 @@ class AppAccessibilityService : AccessibilityService() {
                         // ✅ 关键：不要把 currentStartTime 重置为 0，而是从现在开始计时
                         // 这样用户开目标后如果一直待在同一个 App 里，这段时间也能被记录
                         // ✅ 使用 System.currentTimeMillis()（Unix 毫秒），与 saveUsageRecord 的存储格式一致
-                        if (currentPackageName != null) {
+                        if (currentPackageName != null &&
+                            (previousResolved == null || previousResolved != resolved)
+                        ) {
                             // 重新从现在开始计时（目标开始前的时间不计入）
                             currentStartTime = System.currentTimeMillis()
                             Log.d(TAG, "Goal started, resetting timer for current app: $currentPackageName")
                         }
                         // currentPackageName 保持不变（如果非 null），等下次切换时保存记录
-                    } else {
-                        // 目标结束：currentPackageName 和 currentStartTime 由 setActiveGoal() 方法处理
                     }
                 }
             }
@@ -162,6 +251,45 @@ class AppAccessibilityService : AccessibilityService() {
             registerReceiver(goalChangedReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(goalChangedReceiver, filter)
+        }
+
+        // 熄屏立即结算当前片段；亮屏/解锁后从当前时刻继续给同一 App 计时。
+        // 这样「锁屏放在桌上」的时间不会被算成上一个 App 的使用。
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        // 保留 currentPackageName，亮屏后如果用户回到同一个 App，
+                        // 不必等下一次窗口事件才能继续计时；但计时起点要重置，
+                        // 锁屏这段时间不能算进去。
+                        finishCurrentRecord(activeGoalId, clearTracking = false)
+                        // 置 0 防止 onDestroy 在锁屏期间再次结算同一段。
+                        currentStartTime = 0
+                        Log.d(TAG, "Screen off: flushed current record")
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        // 亮屏但还停在锁屏界面时不能开始计时；
+                        // 真正的解锁由 ACTION_USER_PRESENT 补上。
+                        if (!isKeyguardLocked()) resumeTrackingFromNow()
+                        Log.d(TAG, "Screen on: resume if unlocked")
+                    }
+                    Intent.ACTION_USER_PRESENT -> {
+                        resumeTrackingFromNow()
+                        Log.d(TAG, "User present: resume tracking from now")
+                    }
+                }
+            }
+        }
+        screenReceiver = receiver
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, screenFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, screenFilter)
         }
 
         Log.d(TAG, "AccessibilityService connected, own package: $ownPackageName, activeGoalId: $activeGoalId")
@@ -255,76 +383,20 @@ class AppAccessibilityService : AccessibilityService() {
 
     /**
      * 判断是否是需要忽略的系统/Launcher/输入法/助理包名
-     * 这些包名出现在前台只是辅助性弹层，不代表用户真正在使用它们
+     * 这些包名出现在前台只是辅助性弹层，不代表用户真正在使用它们。
+     *
+     * 实现在 [PackageFilters]：前台服务的 UsageStats 轮询兜底与这里
+     * 必须用同一套判定，逻辑不能有两份。
      */
-    private fun isIgnoredPackage(packageName: String): Boolean {
-        if (packageName == ownPackageName) return true
+    private fun isIgnoredPackage(packageName: String): Boolean =
+        PackageFilters.isIgnoredPackage(packageName, ownPackageName)
 
-        // ── 精确匹配（系统核心 / 常见输入法 / 弹窗）──
-        val ignoredExact = setOf(
-            "android",
-            "com.android.systemui",
-            // WebView / Chrome 自定义标签页（小程序跳转时会触发）
-            "com.android.webview",
-            "com.google.android.webview",
-            "com.android.chrome",
-            "org.chromium.webview_shell",
-            // 系统弹窗 / 对话框
-            "com.android.server.telecom",
-            "com.android.phone",
-            "com.android.dialer",
-            // AOSP 输入法
-            "com.android.inputmethod.latin",
-            "com.google.android.inputmethod.latin",
-            // 小米 / 百度 / 搜狗 / 讯飞 / 微软输入法
-            "com.baidu.input_mi",
-            "com.baidu.input",
-            "com.sohu.inputmethod.sogou",
-            "com.sohu.inputmethod.sogou.xiaomi",
-            "com.iflytek.inputmethod",
-            "com.microsoft.swiftkey",
-            // MIUI 系统组件
-            "com.miui.home",
-            "com.miui.securitycenter",
-            "com.miui.securityadd",
-            "com.miui.voiceassist",          // 小爱同学
-            "com.miui.personalassistant",    // 小米智能助理（负一屏）
-            "com.xiaomi.aiasst.service",
-            "com.xiaomi.aiasst.vision",
-            // 华为
-            "com.huawei.android.launcher",
-            "com.huawei.intelligent",        // 华为智慧助手
-            // OPPO / OnePlus
-            "com.oppo.launcher",
-            "com.oneplus.launcher",
-            // Vivo
-            "com.vivo.launcher",
-            "com.vivo.assistant",
-            // 三星
-            "com.sec.android.app.launcher",
-            // Android 通用系统弹窗
-            "com.android.packageinstaller",
-            "com.android.permissioncontroller",
-            "com.google.android.permissioncontroller",
-        )
-        if (ignoredExact.contains(packageName)) return true
-
-        // ── 模式匹配 ──
-        // 所有含 "launcher" 的包名（覆盖所有厂商桌面）
-        if (packageName.contains("launcher", ignoreCase = true)) return true
-        // 输入法（包名含 "inputmethod" 或 "keyboard"）
-        if (packageName.contains("inputmethod", ignoreCase = true)) return true
-        if (packageName.contains("keyboard", ignoreCase = true)) return true
-        // 语音助手 / 智能助理
-        if (packageName.contains("voiceassist", ignoreCase = true)) return true
-        if (packageName.contains("assistant", ignoreCase = true)) return true
-        // WebView / 浏览器内核（小程序跳转时可能触发）
-        if (packageName.contains("webview", ignoreCase = true)) return true
-        // 系统通知面板 / 控制中心（下拉时会触发）
-        if (packageName.contains("systemui", ignoreCase = true)) return true
-
-        return false
-    }
+    /**
+     * 是否是「用户离开了当前 App」的目标（桌面/本 App），
+     * 而不是键盘、通知面板这类覆盖层。实现在 [PackageFilters]。
+     */
+    private fun isAppExitPackage(packageName: String): Boolean =
+        PackageFilters.isAppExitPackage(packageName, ownPackageName)
 
     /**
      * 处理 App 切换事件
@@ -335,7 +407,24 @@ class AppAccessibilityService : AccessibilityService() {
     private fun handleAppSwitch(packageName: String?, eventTime: Long) {
         packageName ?: return
 
+        // 息屏期间到来的窗口事件（锁屏时钟、AOD、通知遮罩、系统相机等）
+        // 不代表用户在使用任何应用。SCREEN_OFF 只把计时起点置 0 而
+        // 保留 currentPackageName，若这里不拦截，锁屏期间的窗口事件会以
+        // 当前时刻重新起算，把锁屏时间记进某个 App（与 flushCurrentRecord
+        // 的亮屏校验同理，兜住漏发 SCREEN_OFF 广播的 ROM）。
+        // 解锁后由 ACTION_USER_PRESENT 或下一次窗口事件恢复计时。
+        if (!isScreenInteractive()) return
+
         if (isIgnoredPackage(packageName)) {
+            // 键盘、通知面板、权限弹窗只是覆盖层，不应打断当前 App 的计时；
+            // 但桌面 / 时光锚自己是「用户离开了当前 App」，必须结算上一段，
+            // 否则回桌面或打开本 App 的时间会继续算到上一个 App 头上。
+            if (isAppExitPackage(packageName)) {
+                finishCurrentRecord(activeGoalId)
+                currentPackageName = null
+                currentStartTime = 0
+                Log.d(TAG, "Left app for $packageName: flushed current segment")
+            }
             Log.v(TAG, "Ignoring system/launcher package: $packageName")
             return
         }
@@ -353,6 +442,17 @@ class AppAccessibilityService : AccessibilityService() {
         }
 
         Log.d(TAG, "App switch detected: $packageName (activeGoalId=$activeGoalId)")
+
+        // 锁屏后 USER_PRESENT 未送达、或服务刚恢复时，当前 App 不变但
+        // 计时起点是 0。这里补一个起点，避免「解锁后一直用同一个 App
+        // 却一直不计时」。
+        if (currentPackageName == packageName) {
+            if (currentStartTime <= 0) {
+                currentStartTime = eventTime
+                Log.d(TAG, "Resume tracking same app at $eventTime")
+            }
+            return
+        }
 
         // 如果是首次切换或包名发生了变化
         if (currentPackageName != packageName) {
@@ -445,10 +545,25 @@ class AppAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        // 服务被系统回收前补写最后一段，数据库关闭后就不能再写入了。
+        finishCurrentRecord(activeGoalId)
         // 停止心跳定时器
         heartbeatHandler.removeCallbacks(heartbeatRunnable)
         // ✅ 进程内标志设为 false：服务已停止
         isRunning = false
+        // 无障碍被系统回收或用户手动关闭后，若目标仍在进行，拉起采集服务：
+        // 它的下一跳会发现 isRunning=false 并启动 UsageStats 轮询兜底。
+        // 此前只有 onStartCommand 会调 startPollingIfNeeded，无障碍中途死掉
+        // 时轮询从未启动过，目标记录会静默停摆（文档里那条「待真机验证」
+        // 的兜底路径其实一直没被真正走通）。
+        try {
+            startService(
+                Intent(this, UsageCollectorService::class.java)
+                    .setAction(UsageCollectorService.ACTION_REFRESH_NOTIFICATION)
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to restart collector for poll fallback: ${e.message}")
+        }
         // 清除存活时间戳（兜底）
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().remove(KEY_SERVICE_ALIVE_TS).apply()
@@ -463,6 +578,10 @@ class AppAccessibilityService : AccessibilityService() {
             try { unregisterReceiver(it) } catch (_: Exception) {}
         }
         goalChangedReceiver = null
+        screenReceiver?.let {
+            try { unregisterReceiver(it) } catch (_: Exception) {}
+        }
+        screenReceiver = null
         database?.close()
         database = null
         Log.d(TAG, "AccessibilityService destroyed")
@@ -499,25 +618,15 @@ class AppAccessibilityService : AccessibilityService() {
         activeGoalId = goalId
         Log.d(TAG, "Active goal set to: $goalId")
 
-        // 目标结束时，将当前正在计时的 App 记录保存下来，防止最后一段时间丢失
-        if (goalId == null && oldGoalId != null) {
-            val now = System.currentTimeMillis()
-            if (currentPackageName != null && currentStartTime > 0) {
-                val duration = now - currentStartTime
-                if (duration >= 5000) {
-                    Log.d(TAG, "Saving final record before goal ends: $currentPackageName, duration=${duration}ms")
-                    saveUsageRecord(
-                        packageName = currentPackageName!!,
-                        startTime = currentStartTime,
-                        endTime = now,
-                        duration = duration,
-                        goalId = oldGoalId
-                    )
-                }
-            }
-            // 清空当前状态
-            currentPackageName = null
-            currentStartTime = 0
+        // 目标结束或替换时，保存当前 App 片段，防止最后一段时间丢失。
+        if (oldGoalId != goalId && oldGoalId != null) {
+            finishCurrentRecord(
+                oldGoalId,
+                clearTracking = goalId == null
+            )
+        }
+        if (goalId != null && currentPackageName != null) {
+            currentStartTime = System.currentTimeMillis()
         }
     }
 

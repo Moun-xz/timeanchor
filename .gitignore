@@ -55,3 +55,8 @@ build_output.txt
 coverage/
 doc/api/
 
+# Release artifacts
+dist/
+*.apk
+*.aab
+

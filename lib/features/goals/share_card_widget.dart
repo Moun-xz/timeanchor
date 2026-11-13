@@ -1,4 +1,3 @@
-﻿import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -6,11 +5,17 @@ import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:io';
 
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/focus_level.dart';
+
 /// 分享卡数据模型
 class ShareCardData {
   final String goalTitle;
   final int totalMinutes;
-  final double focusRate;
+
+  /// 专注率。[null] 表示一条记录都没打标签——这时不能印「0.0%」，
+  /// 那会被读成「全程在玩」，实际只是还没标注。
+  final double? focusRate;
   final String dateRange;
   final List<String> distractionApps;
   final String? aiOneLiner;
@@ -45,26 +50,32 @@ class ShareCardCapture extends StatelessWidget {
   }
 }
 
-/// 截图并触发系统分享
+/// 截图并触发系统分享。
+///
+/// 失败时**抛异常**而不是 `debugPrint` 吞掉：之前分享失败（无分享应用、
+/// 写文件失败、模拟器没有相册）用户完全无感知，只看到弹窗关掉，
+/// 以为分享成功了。
 Future<void> captureAndShare(GlobalKey repaintKey, String goalTitle) async {
-  try {
-    final boundary =
-        repaintKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-    if (boundary == null) return;
-    final image = await boundary.toImage(pixelRatio: 3.0);
-    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-    if (byteData == null) return;
-    final pngBytes = byteData.buffer.asUint8List();
-    final dir = await getTemporaryDirectory();
-    final filePath = '${dir.path}/timeanchor_report.png';
-    await File(filePath).writeAsBytes(pngBytes);
-    await Share.shareXFiles(
-      [XFile(filePath, mimeType: 'image/png')],
-      subject: '时光锚 - 专注报告 - $goalTitle',
-    );
-  } catch (e) {
-    debugPrint('Share failed: $e');
+  final boundary =
+      repaintKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+  if (boundary == null) {
+    throw StateError('分享卡还没渲染完成，请稍后重试');
   }
+  final image = await boundary.toImage(pixelRatio: 3.0);
+  final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+  if (byteData == null) {
+    throw StateError('截图编码失败');
+  }
+  final pngBytes = byteData.buffer.asUint8List();
+  final dir = await getTemporaryDirectory();
+  // 文件名带时间戳：固定文件名会被相册/接收端按路径缓存，连分享两次拿到旧图
+  final stamp = DateTime.now().millisecondsSinceEpoch;
+  final filePath = '${dir.path}/timeanchor_report_$stamp.png';
+  await File(filePath).writeAsBytes(pngBytes);
+  await Share.shareXFiles(
+    [XFile(filePath, mimeType: 'image/png')],
+    subject: '时光锚 - 专注报告 - $goalTitle',
+  );
 }
 
 // ─────────────────────────────────────────────────────
@@ -79,19 +90,27 @@ class _ShareCard extends StatelessWidget {
     const cardWidth = 360.0;
     const bgStart = Color(0xFF1A1032);
     const bgEnd = Color(0xFF2D1B69);
-    const primary = Color(0xFF9C72F8);
+    // 与 App 品牌主色同源，避免对外物料上是另一个紫
+    const primary = AppTheme.primaryColor;
     const accent = Color(0xFF6CF0C2);
 
-    final focusPct = (data.focusRate * 100).toStringAsFixed(1);
-    final focusColor = data.focusRate >= 0.8
-        ? accent
-        : data.focusRate >= 0.6
-            ? const Color(0xFFFFCC66)
-            : const Color(0xFFFF6B6B);
+    // 没打标签时专注率是未知，不是 0%，印成「—」
+    final focusPct = data.focusRate == null
+        ? '—'
+        : (data.focusRate! * 100).toStringAsFixed(1);
+    // 阈值走 FocusLevel，配色仍用深色卡片自己的色板（浅色语义色在深底上看不清）
+    final focusColor = data.focusRate == null
+        ? const Color(0xFFB9B4D0)
+        : switch (FocusLevel.of(data.focusRate!)) {
+            FocusLevel.excellent => accent,
+            FocusLevel.moderate => const Color(0xFFFFCC66),
+            FocusLevel.poor => const Color(0xFFFF6B6B),
+          };
 
     final h = data.totalMinutes ~/ 60;
     final m = data.totalMinutes % 60;
-    final durationStr = h > 0 ? '${h}h ${m}min' : '${m}min';
+    // 对外分享图用中文单位，与 App 内保持一致
+    final durationStr = h > 0 ? '$h 小时 $m 分' : '$m 分钟';
 
     return Container(
       width: cardWidth,
@@ -147,8 +166,7 @@ class _ShareCard extends StatelessWidget {
                         color: primary.withValues(alpha: 0.25),
                         borderRadius: BorderRadius.circular(8),
                       ),
-                      child:
-                          const Icon(Icons.anchor, size: 16, color: primary),
+                      child: const Icon(Icons.anchor, size: 16, color: primary),
                     ),
                     const SizedBox(width: 8),
                     const Text(
@@ -161,11 +179,17 @@ class _ShareCard extends StatelessWidget {
                       ),
                     ),
                     const Spacer(),
-                    Text(
-                      data.dateRange,
-                      style: const TextStyle(
-                        color: Colors.white38,
-                        fontSize: 11,
+                    // 跨天或长日期区间会把「时光锚」挤出去，这里允许省略
+                    Flexible(
+                      child: Text(
+                        data.dateRange,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(
+                          color: Colors.white38,
+                          fontSize: 11,
+                        ),
                       ),
                     ),
                   ],
@@ -204,8 +228,8 @@ class _ShareCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 14),
 
-                // 专注度进度条
-                _FocusBar(rate: data.focusRate, color: focusColor),
+                // 专注度进度条（未标注时为空条，不画成 0%）
+                _FocusBar(rate: data.focusRate ?? 0, color: focusColor),
 
                 // 分心 App
                 if (data.distractionApps.isNotEmpty) ...[
@@ -234,11 +258,15 @@ class _ShareCard extends StatelessWidget {
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              Text(
-                                app,
-                                style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.6),
-                                  fontSize: 12,
+                              Expanded(
+                                child: Text(
+                                  app,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.6),
+                                    fontSize: 12,
+                                  ),
                                 ),
                               ),
                             ],
@@ -248,8 +276,7 @@ class _ShareCard extends StatelessWidget {
                 ],
 
                 // AI 一句话评语
-                if (data.aiOneLiner != null &&
-                    data.aiOneLiner!.isNotEmpty) ...[
+                if (data.aiOneLiner != null && data.aiOneLiner!.isNotEmpty) ...[
                   const SizedBox(height: 16),
                   Container(
                     width: double.infinity,
@@ -392,23 +419,40 @@ Future<void> showShareCardDialog(
     builder: (ctx) => Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ShareCardCapture(data: data, repaintKey: repaintKey),
-          const SizedBox(height: 16),
-          TextButton.icon(
-            onPressed: () {
-              Navigator.pop(ctx);
-              captureAndShare(repaintKey, data.goalTitle);
-            },
-            icon: const Icon(Icons.share, size: 18),
-            label: const Text('分享给朋友'),
-            style: TextButton.styleFrom(
-              foregroundColor: Colors.white.withValues(alpha: 0.8),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 卡片按 360 逻辑宽设计（截图尺寸稳定），窄屏用 scaleDown 缩小显示，
+            // 否则 360dp 宽的卡片塞进 Dialog（左右各 40dp 内边距）会溢出。
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: ShareCardCapture(data: data, repaintKey: repaintKey),
             ),
-          ),
-        ],
+            const SizedBox(height: 16),
+            TextButton.icon(
+              onPressed: () async {
+                // 必须先截图再关弹窗：先 pop 会把分享卡卸载掉，
+                // repaintKey 拿不到 RenderObject，截图直接静默失败。
+                try {
+                  await captureAndShare(repaintKey, data.goalTitle);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } catch (e) {
+                  if (ctx.mounted) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      SnackBar(content: Text('分享失败：$e')),
+                    );
+                  }
+                }
+              },
+              icon: const Icon(Icons.share, size: 18),
+              label: const Text('分享给朋友'),
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white.withValues(alpha: 0.8),
+              ),
+            ),
+          ],
+        ),
       ),
     ),
   );

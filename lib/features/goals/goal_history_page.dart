@@ -3,6 +3,9 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/app_database.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/focus_level.dart';
+import '../../core/utils/time_formatter.dart';
 
 // ──────────────────────────────────────────────────────────
 // 数据模型：单次目标的汇总数据
@@ -27,7 +30,10 @@ class _GoalSession {
 // Provider：加载同名目标所有历史会话
 // ──────────────────────────────────────────────────────────
 final _goalHistoryProvider =
-    FutureProvider.family<List<_GoalSession>, String>((ref, title) async {
+    // autoDispose：结束新的同名目标后再进来要能拿到最新数据。
+    // 不加的话 provider 会缓存到进程结束，页面永远显示第一次进来时的结果。
+    FutureProvider.autoDispose
+        .family<List<_GoalSession>, String>((ref, title) async {
   final db = ref.watch(databaseProvider);
   final goalList = await db.getGoalsByTitle(title);
   final sessions = <_GoalSession>[];
@@ -57,14 +63,11 @@ class GoalHistoryPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
     final async = ref.watch(_goalHistoryProvider(goalTitle));
 
     return Scaffold(
-      backgroundColor: theme.colorScheme.surface,
       appBar: AppBar(
         title: Text('「$goalTitle」历史趋势'),
-        backgroundColor: theme.colorScheme.surface,
         elevation: 0,
       ),
       body: async.when(
@@ -101,14 +104,15 @@ class _SingleSessionHint extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.timeline_outlined,
-                size: 64, color: theme.colorScheme.onSurface.withValues(alpha: 0.3)),
+                size: 64,
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.3)),
             const SizedBox(height: 16),
             Text('只完成了一次', style: theme.textTheme.titleMedium),
             const SizedBox(height: 8),
             Text(
               '再完成一次「${session.goal.title}」，这里就会出现进步趋势图',
-              style: theme.textTheme.bodyMedium
-                  ?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.5)),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.5)),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 24),
@@ -130,13 +134,7 @@ class _HistoryContent extends StatelessWidget {
   final List<_GoalSession> sessions;
   const _HistoryContent({required this.sessions});
 
-  String _fmtDuration(int ms) {
-    final total = ms ~/ 1000;
-    final h = total ~/ 3600;
-    final m = (total % 3600) ~/ 60;
-    if (h > 0) return '${h}h${m}m';
-    return '${m}m';
-  }
+  String _fmtDuration(int ms) => ms.formatDurationShort();
 
   String _fmtDate(int ms) {
     final dt = DateTime.fromMillisecondsSinceEpoch(ms);
@@ -179,22 +177,35 @@ class _HistoryContent extends StatelessWidget {
                   label: '最高专注率',
                   value: '${(best.focusRate * 100).round()}%',
                   icon: Icons.emoji_events_outlined,
-                  color: const Color(0xFFFFB74D),
+                  color: AppTheme.warningColor,
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
+                // 「较上次」比的是**百分点差**，写成 % 会被读成相对涨幅
+                // （从 40% 到 50% 不是 +10%，而是 +10 个百分点）。
+                // 持平的时候也不该画一个向上的箭头。
                 child: _StatCard(
-                  label: '较上次',
-                  value: trend >= 0
-                      ? '+${(trend * 100).round()}%'
-                      : '${(trend * 100).round()}%',
-                  icon: trend >= 0
-                      ? Icons.trending_up
-                      : Icons.trending_down,
-                  color: trend >= 0
-                      ? const Color(0xFF66BB6A)
-                      : const Color(0xFFEF5350),
+                  // 「较上次」比的是**百分点差**，不是相对涨幅
+                  // （40% → 50% 是 +10 个百分点，不是 +10%）。
+                  // 单位放在标签里，数值位置只留数字，卡片宽度才够。
+                  label: '较上次·百分点',
+                  value: sessions.length < 2
+                      ? '—'
+                      : trend == 0
+                          ? '持平'
+                          : '${trend > 0 ? '+' : ''}'
+                              '${(trend * 100).round()}',
+                  icon: sessions.length < 2 || trend == 0
+                      ? Icons.trending_flat
+                      : trend > 0
+                          ? Icons.trending_up
+                          : Icons.trending_down,
+                  color: sessions.length < 2 || trend == 0
+                      ? theme.colorScheme.onSurface.withValues(alpha: 0.45)
+                      : trend > 0
+                          ? AppTheme.successColor
+                          : AppTheme.errorColor,
                 ),
               ),
             ],
@@ -393,7 +404,9 @@ class _FocusRateChart extends StatelessWidget {
           bottomTitles: AxisTitles(
             sideTitles: SideTitles(
               showTitles: true,
-              interval: 1,
+              // 第 N 次 的标签按数量抽稀：全部画出来的话，
+              // 15 次以上就会互相压成一条黑杠
+              interval: (sessions.length / 5).ceilToDouble().clamp(1, 999),
               getTitlesWidget: (v, meta) {
                 final idx = v.toInt() - 1;
                 if (idx < 0 || idx >= sessions.length) return const SizedBox();
@@ -410,8 +423,10 @@ class _FocusRateChart extends StatelessWidget {
               },
             ),
           ),
-          topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-          rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          topTitles:
+              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          rightTitles:
+              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         ),
         lineBarsData: [
           LineChartBarData(
@@ -422,8 +437,7 @@ class _FocusRateChart extends StatelessWidget {
             barWidth: 2.5,
             dotData: FlDotData(
               show: true,
-              getDotPainter: (spot, percent, bar, index) =>
-                  FlDotCirclePainter(
+              getDotPainter: (spot, percent, bar, index) => FlDotCirclePainter(
                 radius: 4,
                 color: theme.colorScheme.primary,
                 strokeColor: theme.colorScheme.surface,
@@ -473,9 +487,7 @@ class _DurationChart extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final maxMin = sessions
-        .map((s) => s.totalMs / 60000)
-        .reduce(max);
+    final maxMin = sessions.map((s) => s.totalMs / 60000).reduce(max);
     final maxY = ((maxMin / 10).ceil() * 10 + 10).toDouble();
 
     return BarChart(
@@ -526,8 +538,10 @@ class _DurationChart extends StatelessWidget {
               },
             ),
           ),
-          topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-          rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          topTitles:
+              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          rightTitles:
+              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         ),
         barGroups: List.generate(sessions.length, (i) {
           final minutes = sessions[i].totalMs / 60000;
@@ -537,7 +551,8 @@ class _DurationChart extends StatelessWidget {
               BarChartRodData(
                 toY: minutes,
                 width: sessions.length > 8 ? 10 : 18,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(4)),
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(4)),
                 gradient: LinearGradient(
                   begin: Alignment.bottomCenter,
                   end: Alignment.topCenter,
@@ -557,7 +572,7 @@ class _DurationChart extends StatelessWidget {
               final s = sessions[group.x.toInt()];
               final h = s.totalMs ~/ 3600000;
               final m = (s.totalMs % 3600000) ~/ 60000;
-              final label = h > 0 ? '${h}h${m}m' : '${m}m';
+              final label = ((h * 60 + m) * 60000).formatDurationShort();
               return BarTooltipItem(
                 label,
                 TextStyle(
@@ -644,11 +659,9 @@ class _SessionTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final rate = session.focusRate;
-    final rateColor = rate >= 0.7
-        ? const Color(0xFF66BB6A)
-        : rate >= 0.4
-            ? const Color(0xFFFFB74D)
-            : const Color(0xFFEF5350);
+    // 与复盘页、分享卡共用同一套阈值（原来这里用的是 0.7/0.4）
+    // 文字色走 ink：浅色主题下荧光绿印在白卡上看不清
+    final rateColor = FocusLevel.of(rate).ink(theme.brightness);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),

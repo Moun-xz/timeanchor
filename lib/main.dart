@@ -1,9 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'core/theme/app_theme.dart';
+import 'core/widgets/app_background.dart';
+import 'core/widgets/app_bottom_nav.dart';
 import 'core/database/app_database.dart';
 import 'core/services/maintenance_service.dart';
+import 'features/ai/ai_assistant_page.dart';
+import 'features/onboarding/onboarding_page.dart';
 import 'features/timeline/timeline_page.dart';
 import 'features/stats/stats_page.dart';
 import 'features/goals/goal_tracking_page.dart';
@@ -43,9 +49,40 @@ class TimeAnchorApp extends ConsumerWidget {
     return MaterialApp(
       title: '时光锚',
       debugShowCheckedModeBanner: false,
+      // 之前只调了 initializeDateFormatting（那只影响 intl 的格式化），
+      // Material 自带组件仍是英文：日期选择器会显示 "October 2026" 和 OK/CANCEL，
+      // 文本选择菜单也是 Copy/Paste。这里补上中文本地化。
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: const [
+        Locale('zh', 'CN'),
+        Locale('en', 'US'),
+      ],
+      locale: const Locale('zh', 'CN'),
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
       themeMode: themeMode,
+      // 深色底必须配浅色状态栏/导航栏图标，否则时间、电量会“消失”。
+      builder: (context, child) {
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: dark
+              ? SystemUiOverlayStyle.light.copyWith(
+                  statusBarColor: Colors.transparent,
+                  systemNavigationBarColor: AppTheme.darkBg,
+                  systemNavigationBarIconBrightness: Brightness.light,
+                )
+              : SystemUiOverlayStyle.dark.copyWith(
+                  statusBarColor: Colors.transparent,
+                  systemNavigationBarColor: Colors.white,
+                  systemNavigationBarIconBrightness: Brightness.dark,
+                ),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: const MainShell(),
     );
   }
@@ -59,49 +96,56 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
-  int _currentIndex = 0;
+  // 中央是「小智」，打开 App 仍然直接落在 AI 助手。
+  int _currentIndex = 2;
 
   final List<Widget> _pages = const [
     GoalTrackingPage(),
     TimelinePage(),
+    AiAssistantPage(),
     StatsPage(),
     SettingsPage(),
   ];
 
   @override
+  void initState() {
+    super.initState();
+    // 首次启动弹引导；读完返回后落在「目标」页——
+    // 引导刚讲完怎么建目标，默认的 AI 页会让人找不到入口。
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      if (!await OnboardingPage.shouldShow()) return;
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const OnboardingPage(),
+          fullscreenDialog: true,
+        ),
+      );
+      if (mounted) setState(() => _currentIndex = 0);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final bottomSafe = MediaQuery.paddingOf(context).bottom;
     return Scaffold(
-      body: IndexedStack(
-        index: _currentIndex,
-        children: _pages,
+      backgroundColor: Colors.transparent,
+      extendBody: true,
+      body: AppBackground(
+        child: Padding(
+          // 给悬浮底部导航留出空间；中央「小智」圆钮还会向上浮出 16，
+          // 这里一并预留，避免输入框/列表最后一行被圆钮盖住。
+          padding: EdgeInsets.only(bottom: 108 + bottomSafe),
+          child: IndexedStack(
+            index: _currentIndex,
+            children: _pages,
+          ),
+        ),
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex,
-        onDestinationSelected: (index) {
-          setState(() => _currentIndex = index);
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.flag_outlined),
-            selectedIcon: Icon(Icons.flag),
-            label: '目标',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.timeline_outlined),
-            selectedIcon: Icon(Icons.timeline),
-            label: '时间轴',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.bar_chart_outlined),
-            selectedIcon: Icon(Icons.bar_chart),
-            label: '统计',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: '设置',
-          ),
-        ],
+      bottomNavigationBar: AppBottomNav(
+        currentIndex: _currentIndex,
+        onTap: (index) => setState(() => _currentIndex = index),
       ),
     );
   }

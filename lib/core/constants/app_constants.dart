@@ -74,6 +74,17 @@ class CategoryColors {
   static const String categoryNews = 'news';
 }
 
+/// 应用自身的标识信息。
+///
+/// 版本号只写这一处：关于页直接引用，避免出现「关于页写 v1.0.0、安装包
+/// 已经是 1.1.8」这种评委一眼就能看出的不一致。发版时同步改 pubspec 与
+/// 这里的 version（test/app_info_test.dart 会校验两者是否一致）。
+class AppInfo {
+  static const String version = '1.2.0';
+  static const String tagline = '觉察即改变';
+  static String get displayVersion => 'v$version · $tagline';
+}
+
 class GoalConstants {
   /// 目标状态
   static const String statusActive = 'active';

@@ -13,10 +13,8 @@ class DistractionHeatmapPage extends ConsumerWidget {
     final dailyHeatmapAsync = ref.watch(_dailyHeatmapProvider);
 
     return Scaffold(
-      backgroundColor: theme.colorScheme.surface,
       appBar: AppBar(
         title: const Text('分心热力图'),
-        backgroundColor: theme.colorScheme.surface,
         elevation: 0,
       ),
       body: SafeArea(
@@ -25,11 +23,16 @@ class DistractionHeatmapPage extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // 说明文字
+              // 说明文字。
+              // 「分心」的口径必须写清楚：未打标签的记录也算在内，
+              // 不然用户第一次进来会发现「什么都被算成分心」。
               Text(
-                '基于最近 7 天的目标数据统计',
+                '上方时段分布取最近 7 天，下方星期分布取最近 4 周；'
+                '「分心」指打了休闲类标签（娱乐、刷视频、社交、购物等非有效标签）'
+                '或还没打标签的使用时长。',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                  height: 1.5,
                 ),
               ),
               const SizedBox(height: 16),
@@ -76,7 +79,8 @@ class _HourlyHeatmapSection extends StatelessWidget {
                     child: Text(
                       '暂无数据',
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                        color:
+                            theme.colorScheme.onSurface.withValues(alpha: 0.5),
                       ),
                     ),
                   ),
@@ -101,7 +105,8 @@ class _HourlyHeatmapGrid extends StatelessWidget {
     final theme = Theme.of(context);
 
     // 找出最大值用于归一化
-    final maxDuration = heatmap.values.reduce((a, b) => a > b ? a : b);
+    // 用 fold 而不是 reduce：空 Map 上 reduce 会抛 StateError
+    final maxDuration = heatmap.values.fold<int>(0, (a, b) => a > b ? a : b);
     final maxDurationMinutes = maxDuration / 60000;
 
     // 创建24小时的热力图
@@ -139,7 +144,10 @@ class _HourlyHeatmapGrid extends StatelessWidget {
           physics: const NeverScrollableScrollPhysics(),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 6,
-            childAspectRatio: 2,
+            // 原来用 childAspectRatio: 2，格子在 360dp 屏上只有约 25dp 高，
+            // 而里面是两行文字（约 33dp），有数据的格子必然纵向溢出。
+            // 改成固定高度，和列数无关。
+            mainAxisExtent: 46,
             crossAxisSpacing: 4,
             mainAxisSpacing: 4,
           ),
@@ -150,12 +158,19 @@ class _HourlyHeatmapGrid extends StatelessWidget {
             final duration = heatmap[timeSlotKey] ?? 0;
             final durationMinutes = duration / 60000;
             final opacity = maxDuration > 0 ? (duration / maxDuration) : 0.0;
+            // 底色最深处 alpha 到 0.8，深红上再压深红字会看不清，改白字
+            final textColor = opacity > 0.5
+                ? Colors.white
+                : (opacity > 0
+                    ? Colors.red.shade900
+                    : theme.colorScheme.onSurface);
 
             return Container(
               decoration: BoxDecoration(
                 color: opacity > 0
                     ? Colors.red.withValues(alpha: 0.2 + opacity * 0.6)
-                    : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+                    : theme.colorScheme.surfaceContainerHighest
+                        .withValues(alpha: 0.3),
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(
                   color: opacity > 0
@@ -170,7 +185,7 @@ class _HourlyHeatmapGrid extends StatelessWidget {
                     '$hour',
                     style: theme.textTheme.bodySmall?.copyWith(
                       fontWeight: FontWeight.w600,
-                      color: opacity > 0 ? Colors.red.shade900 : theme.colorScheme.onSurface,
+                      color: textColor,
                     ),
                   ),
                   if (durationMinutes > 0)
@@ -178,7 +193,7 @@ class _HourlyHeatmapGrid extends StatelessWidget {
                       '${durationMinutes.toStringAsFixed(0)}m',
                       style: theme.textTheme.bodySmall?.copyWith(
                         fontSize: 10,
-                        color: Colors.red.shade900,
+                        color: textColor.withValues(alpha: 0.85),
                       ),
                     ),
                 ],
@@ -204,7 +219,8 @@ class _HourlyHeatmapGrid extends StatelessWidget {
   String _findMostDistractedHour(Map<String, int> heatmap) {
     if (heatmap.isEmpty) return '无';
 
-    final maxEntry = heatmap.entries.reduce((a, b) => a.value > b.value ? a : b);
+    final maxEntry =
+        heatmap.entries.reduce((a, b) => a.value > b.value ? a : b);
     final hour = int.parse(maxEntry.key.split('-')[0]);
     return '$hour:00-${hour + 1}:00';
   }
@@ -238,7 +254,8 @@ class _DailyHeatmapSection extends StatelessWidget {
                     child: Text(
                       '暂无数据',
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                        color:
+                            theme.colorScheme.onSurface.withValues(alpha: 0.5),
                       ),
                     ),
                   ),
@@ -264,7 +281,8 @@ class _DailyHeatmapGrid extends StatelessWidget {
     final weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
     // 找出最大值用于归一化
-    final maxDuration = heatmap.values.reduce((a, b) => a > b ? a : b);
+    // 用 fold 而不是 reduce：空 Map 上 reduce 会抛 StateError
+    final maxDuration = heatmap.values.fold<int>(0, (a, b) => a > b ? a : b);
     final maxDurationMinutes = maxDuration / 60000;
 
     return Column(
@@ -300,18 +318,25 @@ class _DailyHeatmapGrid extends StatelessWidget {
                     child: Container(
                       height: 32,
                       decoration: BoxDecoration(
-                        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+                        color: theme.colorScheme.surfaceContainerHighest
+                            .withValues(alpha: 0.3),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Stack(
                         children: [
-                          // 背景条
-                          Container(
-                            decoration: BoxDecoration(
-                              color: opacity > 0
-                                  ? Colors.orange.withValues(alpha: 0.2 + opacity * 0.6)
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(8),
+                          // 背景条：用宽度表达大小。
+                          // 原来只改透明度、长度永远铺满，1 分钟和 100 分钟
+                          // 一样长，只会被读成「图表坏了」。
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: FractionallySizedBox(
+                              widthFactor: opacity.clamp(0.0, 1.0),
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: Colors.orange.withValues(alpha: 0.75),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
                             ),
                           ),
                           // 文字
@@ -321,7 +346,12 @@ class _DailyHeatmapGrid extends StatelessWidget {
                                   ? '${durationMinutes.toStringAsFixed(0)} 分钟'
                                   : '无分心',
                               style: theme.textTheme.bodySmall?.copyWith(
-                                color: durationMinutes > 0 ? Colors.orange.shade900 : theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                                color: durationMinutes > 0
+                                    ? (opacity > 0.55
+                                        ? Colors.white
+                                        : Colors.orange.shade900)
+                                    : theme.colorScheme.onSurface
+                                        .withValues(alpha: 0.5),
                                 fontWeight: FontWeight.w500,
                               ),
                             ),
@@ -353,18 +383,21 @@ class _DailyHeatmapGrid extends StatelessWidget {
   int _findMostDistractedDay(Map<int, int> heatmap) {
     if (heatmap.isEmpty) return 1;
 
-    final maxEntry = heatmap.entries.reduce((a, b) => a.value > b.value ? a : b);
+    final maxEntry =
+        heatmap.entries.reduce((a, b) => a.value > b.value ? a : b);
     return maxEntry.key;
   }
 }
 
 /// Providers
-final _hourlyHeatmapProvider = FutureProvider<Map<String, int>>((ref) async {
+final _hourlyHeatmapProvider =
+    FutureProvider.autoDispose<Map<String, int>>((ref) async {
   final db = ref.watch(databaseProvider);
   return db.getDistractionHeatmap(days: 7);
 });
 
-final _dailyHeatmapProvider = FutureProvider<Map<int, int>>((ref) async {
+final _dailyHeatmapProvider =
+    FutureProvider.autoDispose<Map<int, int>>((ref) async {
   final db = ref.watch(databaseProvider);
   return db.getDistractionByDayOfWeek(weeks: 4);
 });

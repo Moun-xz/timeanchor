@@ -1,5 +1,8 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+
+import '../../../core/theme/app_theme.dart';
+import 'month_calendar_sheet.dart';
 
 class DateSelector extends StatefulWidget {
   final DateTime selectedDate;
@@ -22,8 +25,11 @@ class _DateSelectorState extends State<DateSelector> {
   void initState() {
     super.initState();
     _scrollController = ScrollController();
-    // 延迟滚动到最后一个位置（最新日期）
+    // 延迟滚动到最后一个位置（最新日期）。
+    // 必须判 hasClients：首帧视口可能还没 attach，
+    // 直接 jumpTo 会抛 "ScrollController not attached"。
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollController.hasClients) return;
       _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
     });
   }
@@ -40,16 +46,28 @@ class _DateSelectorState extends State<DateSelector> {
     final today = DateTime.now();
 
     // 生成最近14天
-    final dates = List.generate(14, (i) {
+    final recent = List.generate(14, (i) {
       return DateTime(today.year, today.month, today.day - (13 - i));
     });
 
+    // 选中日不在最近 14 天里（用户从月历翻到了更早的某天）时，把它插到
+    // 最前面。否则横向条上没有任何一格是高亮的，用户看不出"现在看的是
+    // 哪一天"，也点不回去——之前只能再开一次月历重选。
+    final selectedDay = DateTime(
+      widget.selectedDate.year,
+      widget.selectedDate.month,
+      widget.selectedDate.day,
+    );
+    final selectedInRecent = recent.any((d) => _isSameDay(d, selectedDay));
+    final dates = selectedInRecent ? recent : [selectedDay, ...recent];
+
     return SizedBox(
-      height: 72,
+      // 72 → 64：把省下来的高度让给下面的时间轴
+      height: 64,
       child: ListView.builder(
         controller: _scrollController,
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 20),
         itemCount: dates.length + 1, // +1 for date picker button
         itemBuilder: (context, index) {
           if (index == dates.length) {
@@ -71,12 +89,12 @@ class _DateSelectorState extends State<DateSelector> {
               onTap: () => widget.onDateChanged(date),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
-                width: 52,
+                width: 48,
                 decoration: BoxDecoration(
                   color: isSelected
                       ? theme.colorScheme.primary
                       : theme.colorScheme.surface,
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(12),
                   border: Border.all(
                     color: isSelected
                         ? Colors.transparent
@@ -85,7 +103,8 @@ class _DateSelectorState extends State<DateSelector> {
                   boxShadow: isSelected
                       ? [
                           BoxShadow(
-                            color: theme.colorScheme.primary.withValues(alpha: 0.3),
+                            color: theme.colorScheme.primary
+                                .withValues(alpha: 0.3),
                             blurRadius: 8,
                             offset: const Offset(0, 4),
                           )
@@ -101,7 +120,8 @@ class _DateSelectorState extends State<DateSelector> {
                         fontSize: 11,
                         color: isSelected
                             ? Colors.white.withValues(alpha: 0.8)
-                            : theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                            : theme.colorScheme.onSurface
+                                .withValues(alpha: 0.5),
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -141,9 +161,11 @@ class _DateSelectorState extends State<DateSelector> {
       a.year == b.year && a.month == b.month && a.day == b.day;
 
   void _showDatePicker(BuildContext context) async {
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: widget.selectedDate,
+    // 原来是 showDatePicker：一块跟 App 配色无关的灰面板，也看不出哪天有
+    // 记录。换成自绘月历（见 MonthCalendarSheet）。
+    final picked = await MonthCalendarSheet.show(
+      context,
+      selectedDate: widget.selectedDate,
       firstDate: DateTime(2020),
       lastDate: DateTime.now(),
     );
@@ -163,10 +185,12 @@ class _MoreDateButton extends StatelessWidget {
       child: Container(
         width: 52,
         decoration: BoxDecoration(
-          color: theme.colorScheme.surface,
-          borderRadius: BorderRadius.circular(14),
+          color: theme.brightness == Brightness.dark
+              ? AppTheme.darkSurfaceHigh
+              : theme.colorScheme.primary.withValues(alpha: 0.07),
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: theme.colorScheme.onSurface.withValues(alpha: 0.08),
+            color: theme.colorScheme.primary.withValues(alpha: 0.22),
           ),
         ),
         child: Column(
@@ -174,14 +198,15 @@ class _MoreDateButton extends StatelessWidget {
           children: [
             Icon(
               Icons.calendar_month_rounded,
-              size: 20,
+              size: 19,
               color: theme.colorScheme.primary,
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: 3),
             Text(
-              '更多',
+              '选日期',
               style: TextStyle(
-                fontSize: 10,
+                fontSize: 9.5,
+                height: 1.1,
                 color: theme.colorScheme.primary,
                 fontWeight: FontWeight.w600,
               ),

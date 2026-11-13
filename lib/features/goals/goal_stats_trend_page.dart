@@ -14,10 +14,8 @@ class GoalStatsTrendPage extends ConsumerWidget {
     final suggestionAsync = ref.watch(_smartGoalSuggestionProvider);
 
     return Scaffold(
-      backgroundColor: theme.colorScheme.surface,
       appBar: AppBar(
         title: const Text('目标统计趋势'),
-        backgroundColor: theme.colorScheme.surface,
         elevation: 0,
       ),
       body: SafeArea(
@@ -31,18 +29,23 @@ class GoalStatsTrendPage extends ConsumerWidget {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+                  color: theme.colorScheme.surfaceContainerHighest
+                      .withValues(alpha: 0.4),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.info_outline, size: 18, color: theme.colorScheme.onSurface.withValues(alpha: 0.5)),
+                    Icon(Icons.info_outline,
+                        size: 18,
+                        color:
+                            theme.colorScheme.onSurface.withValues(alpha: 0.5)),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         '这里记录你的专注历程：查看近30天目标完成情况，并根据历史数据智能推荐最适合你的目标时长。',
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                          color: theme.colorScheme.onSurface
+                              .withValues(alpha: 0.6),
                         ),
                       ),
                     ),
@@ -79,7 +82,8 @@ class _SmartGoalSuggestionCard extends StatelessWidget {
       data: (suggestion) {
         final suggestedDuration = suggestion['suggestedDuration'] as int;
         final reason = suggestion['reason'] as String;
-        final avgCompletionRate = (suggestion['avgCompletionRate'] as double?) ?? 0.0;
+        final avgCompletionRate =
+            (suggestion['avgCompletionRate'] as double?) ?? 0.0;
         final dataPoints = suggestion['dataPoints'] as int;
 
         return Container(
@@ -157,7 +161,9 @@ class _SmartGoalSuggestionCard extends StatelessWidget {
                       label: '平均完成率',
                       value: '${avgCompletionRate.toStringAsFixed(0)}%',
                       icon: Icons.trending_up,
-                      color: avgCompletionRate >= 100 ? Colors.green : Colors.orange,
+                      color: avgCompletionRate >= 100
+                          ? Colors.green
+                          : Colors.orange,
                     ),
                     const SizedBox(width: 12),
                     _StatBadge(
@@ -176,7 +182,8 @@ class _SmartGoalSuggestionCard extends StatelessWidget {
       loading: () => Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+          color:
+              theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
           borderRadius: BorderRadius.circular(16),
         ),
         child: const Row(
@@ -191,20 +198,38 @@ class _SmartGoalSuggestionCard extends StatelessWidget {
           ],
         ),
       ),
+      // 加载失败要如实说，不能伪装成「完成更多目标后会有建议」的空态，
+      // 否则用户会以为是自己数据不够，而不是出了错
       error: (e, _) => Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+          color: theme.colorScheme.errorContainer.withValues(alpha: 0.35),
           borderRadius: BorderRadius.circular(16),
         ),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.lightbulb_outline, color: theme.colorScheme.onSurface.withValues(alpha: 0.4)),
+            Icon(Icons.error_outline, color: theme.colorScheme.error, size: 20),
             const SizedBox(width: 12),
-            Text(
-              '完成更多目标后，这里将显示个性化建议',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '建议加载失败',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: theme.colorScheme.error,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '下拉或退出重进可重试。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -294,7 +319,8 @@ class _StatsTrendSection extends StatelessWidget {
               ? Container(
                   padding: const EdgeInsets.all(24),
                   decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+                    color: theme.colorScheme.surfaceContainerHighest
+                        .withValues(alpha: 0.3),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Column(
@@ -302,13 +328,15 @@ class _StatsTrendSection extends StatelessWidget {
                       Icon(
                         Icons.bar_chart_outlined,
                         size: 48,
-                        color: theme.colorScheme.onSurface.withValues(alpha: 0.25),
+                        color:
+                            theme.colorScheme.onSurface.withValues(alpha: 0.25),
                       ),
                       const SizedBox(height: 12),
                       Text(
                         '暂无趋势数据',
                         style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                          color: theme.colorScheme.onSurface
+                              .withValues(alpha: 0.5),
                           fontWeight: FontWeight.w500,
                         ),
                       ),
@@ -316,7 +344,8 @@ class _StatsTrendSection extends StatelessWidget {
                       Text(
                         '完成几个目标后，这里将显示你的专注趋势图',
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurface.withValues(alpha: 0.4),
+                          color: theme.colorScheme.onSurface
+                              .withValues(alpha: 0.4),
                         ),
                         textAlign: TextAlign.center,
                       ),
@@ -327,7 +356,8 @@ class _StatsTrendSection extends StatelessWidget {
           loading: () => Container(
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+              color: theme.colorScheme.surfaceContainerHighest
+                  .withValues(alpha: 0.3),
               borderRadius: BorderRadius.circular(12),
             ),
             child: const Row(
@@ -346,7 +376,8 @@ class _StatsTrendSection extends StatelessWidget {
           error: (e, _) => Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+              color: theme.colorScheme.surfaceContainerHighest
+                  .withValues(alpha: 0.3),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Text(
@@ -372,12 +403,13 @@ class _TrendChart extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    // 找出最大完成率用于归一化
-    final maxCompletionRate = trend.fold<double>(
+    // 找出单日最大的「已完成目标数」，用于把柱条长度做归一化。
+    // 原来这里只算了 maxCompletionRate，且仅当 >0 开关用，等于白算。
+    final maxCompleted = trend.fold<int>(
       0,
       (max, data) {
-        final rate = data['completionRate'] as double;
-        return rate > max ? rate : max;
+        final count = data['completedCount'] as int;
+        return count > max ? count : max;
       },
     );
 
@@ -387,7 +419,7 @@ class _TrendChart extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            _LegendItem(color: Colors.green, label: '已完成'),
+            _LegendItem(color: Colors.green, label: '已完成目标数'),
             const SizedBox(width: 16),
             _LegendItem(color: theme.colorScheme.primary, label: '完成率'),
           ],
@@ -402,8 +434,8 @@ class _TrendChart extends StatelessWidget {
           itemBuilder: (context, index) {
             final data = trend[index];
             final date = data['date'] as DateTime;
-                        final completedCount = data['completedCount'] as int;
-                            final completionRate = data['completionRate'] as double;
+            final completedCount = data['completedCount'] as int;
+            final completionRate = data['completionRate'] as double;
 
             return Padding(
               padding: const EdgeInsets.only(bottom: 12),
@@ -415,7 +447,8 @@ class _TrendChart extends StatelessWidget {
                     child: Text(
                       DateFormat('M/d').format(date),
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                        color:
+                            theme.colorScheme.onSurface.withValues(alpha: 0.7),
                       ),
                     ),
                   ),
@@ -426,31 +459,57 @@ class _TrendChart extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            // 已完成条
-                            if (completedCount > 0)
-                              Expanded(
-                                flex: completedCount,
+                        // 已完成条：用宽度表达数量。
+                        // 原来是一个只有单个 Expanded(flex: count) 的 Row，
+                        // flex 相对自身恒等于 1，绿色条永远铺满 100%，
+                        // 完成 1 个和完成 10 个看起来一模一样。
+                        // 这里改成相对「单日最大完成数」的比例，并且 0 也占位，
+                        // 避免某些行没有条、行高参差。
+                        SizedBox(
+                          height: 20,
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final ratio = maxCompleted > 0
+                                  ? (completedCount / maxCompleted)
+                                      .clamp(0.0, 1.0)
+                                  : 0.0;
+                              if (completedCount == 0) {
+                                return Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    '未完成',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      fontSize: 10,
+                                      color: theme.colorScheme.onSurface
+                                          .withValues(alpha: 0.4),
+                                    ),
+                                  ),
+                                );
+                              }
+                              return Align(
+                                alignment: Alignment.centerLeft,
                                 child: Container(
+                                  // 留一点最小宽度，数量为 1 时也看得见
+                                  width: (constraints.maxWidth * ratio)
+                                      .clamp(28.0, constraints.maxWidth),
                                   height: 20,
+                                  alignment: Alignment.center,
                                   decoration: BoxDecoration(
-                                    color: Colors.green.withValues(alpha: 0.7),
+                                    color: Colors.green.withValues(alpha: 0.75),
                                     borderRadius: BorderRadius.circular(4),
                                   ),
-                                  child: Center(
-                                    child: Text(
-                                      '$completedCount',
-                                      style: theme.textTheme.bodySmall?.copyWith(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 10,
-                                      ),
+                                  child: Text(
+                                    '$completedCount',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 10,
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
+                              );
+                            },
+                          ),
                         ),
                         const SizedBox(height: 4),
 
@@ -461,19 +520,21 @@ class _TrendChart extends StatelessWidget {
                               child: Container(
                                 height: 8,
                                 decoration: BoxDecoration(
-                                  color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+                                  color: theme
+                                      .colorScheme.surfaceContainerHighest
+                                      .withValues(alpha: 0.3),
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: FractionallySizedBox(
                                   alignment: Alignment.centerLeft,
-                                  widthFactor: maxCompletionRate > 0 ? (completionRate / 100).clamp(0, 1) : 0,
+                                  // 完成率在数据层已经封顶 100%，条和文字天然一致
+                                  widthFactor:
+                                      (completionRate / 100).clamp(0.0, 1.0),
                                   child: Container(
                                     decoration: BoxDecoration(
-                                      color: completionRate >= 100
-                                          ? Colors.green
-                                          : completionRate >= 80
-                                              ? theme.colorScheme.primary
-                                              : Colors.orange,
+                                      // 条统一用主题色，等级交给右侧文字表达，
+                                      // 这样上方图例「完成率＝主题色」才是准的
+                                      color: theme.colorScheme.primary,
                                       borderRadius: BorderRadius.circular(4),
                                     ),
                                   ),
@@ -538,12 +599,14 @@ class _LegendItem extends StatelessWidget {
 }
 
 /// Providers
-final _goalStatsTrendProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
+final _goalStatsTrendProvider =
+    FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
   final db = ref.watch(databaseProvider);
   return db.getGoalStatsTrend(days: 30);
 });
 
-final _smartGoalSuggestionProvider = FutureProvider<Map<String, dynamic>>((ref) async {
+final _smartGoalSuggestionProvider =
+    FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
   final db = ref.watch(databaseProvider);
   return db.getSmartGoalSuggestion();
 });

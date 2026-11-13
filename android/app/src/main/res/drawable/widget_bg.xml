@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 小部件背景：品牌墨蓝 + 圆角。与 AppTheme.darkBg 同系，
+     在浅色/深色桌面壁纸上都有足够对比度。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#2E3A4A" />
+    <corners android:radius="14dp" />
+</shape>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 今日专注小部件的元数据。
+     updatePeriodMillis 最小值即 30 分钟（系统下限），日常刷新由
+     App 内 onResume / 目标变更主动触发，这里只是兜底。 -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="220dp"
+    android:minHeight="62dp"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/widget_focus"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen" />

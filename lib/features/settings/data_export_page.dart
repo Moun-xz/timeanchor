@@ -17,10 +17,8 @@ class DataExportPage extends ConsumerWidget {
     final theme = Theme.of(context);
 
     return Scaffold(
-      backgroundColor: theme.colorScheme.surface,
       appBar: AppBar(
         title: const Text('数据导出'),
-        backgroundColor: theme.colorScheme.surface,
         elevation: 0,
       ),
       body: SafeArea(
@@ -33,7 +31,8 @@ class DataExportPage extends ConsumerWidget {
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.primaryContainer.withValues(alpha: 0.3),
+                  color:
+                      theme.colorScheme.primaryContainer.withValues(alpha: 0.3),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Row(
@@ -47,7 +46,8 @@ class DataExportPage extends ConsumerWidget {
                       child: Text(
                         '导出的数据仅包含本地存储的信息,不会上传到任何服务器',
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                          color: theme.colorScheme.onSurface
+                              .withValues(alpha: 0.7),
                         ),
                       ),
                     ),
@@ -98,7 +98,8 @@ class DataExportPage extends ConsumerWidget {
   }
 
   /// 导出为 CSV 格式
-  Future<void> _exportCSV(BuildContext context, WidgetRef ref, ThemeData theme) async {
+  Future<void> _exportCSV(
+      BuildContext context, WidgetRef ref, ThemeData theme) async {
     try {
       final db = ref.read(databaseProvider);
 
@@ -185,17 +186,27 @@ class DataExportPage extends ConsumerWidget {
       final directory = await getApplicationDocumentsDirectory();
       final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
       final file = File('${directory.path}/timeanchor_export_$timestamp.csv');
-      await file.writeAsString(csv);
+      // 必须写 UTF-8 BOM：不加的话 Windows 版 Excel 打开中文列名会整列乱码，
+      // 而这份 CSV 的主要用途就是「用 Excel 打开看一眼」。
+      await file.writeAsString('\uFEFF$csv');
 
-      // 关闭加载对话框
+      // 关闭加载对话框（只关这一次，下面分享失败不能再 pop，否则会把整个导出页弹掉）
       if (context.mounted) Navigator.pop(context);
 
-      // 分享文件
+      // 分享文件。单独 try：分享失败只提示，不影响已经写好的文件
       if (context.mounted) {
-        await Share.shareXFiles(
-          [XFile(file.path)],
-          subject: '时光锚数据导出 - CSV格式',
-        );
+        try {
+          await Share.shareXFiles(
+            [XFile(file.path)],
+            subject: '时光锚数据导出 - CSV格式',
+          );
+        } catch (e) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('分享失败，文件已保存到：${file.path}')),
+            );
+          }
+        }
       }
     } catch (e) {
       // 关闭加载对话框
@@ -214,7 +225,8 @@ class DataExportPage extends ConsumerWidget {
   }
 
   /// 导出为 JSON 格式
-  Future<void> _exportJSON(BuildContext context, WidgetRef ref, ThemeData theme) async {
+  Future<void> _exportJSON(
+      BuildContext context, WidgetRef ref, ThemeData theme) async {
     try {
       final db = ref.read(databaseProvider);
 
@@ -268,8 +280,10 @@ class DataExportPage extends ConsumerWidget {
               'appCategoryLabel': AppCategory.labelOf(category),
               'track': r.goalId == null ? 'usage_stats' : 'goal_monitor',
               'goalId': r.goalId,
-              'startTime': DateTime.fromMillisecondsSinceEpoch(r.startTime).toIso8601String(),
-              'endTime': DateTime.fromMillisecondsSinceEpoch(r.endTime).toIso8601String(),
+              'startTime': DateTime.fromMillisecondsSinceEpoch(r.startTime)
+                  .toIso8601String(),
+              'endTime': DateTime.fromMillisecondsSinceEpoch(r.endTime)
+                  .toIso8601String(),
               'duration': r.duration,
               'date': r.date.toIso8601String(),
               'launchCount': r.launchCount,
@@ -279,29 +293,38 @@ class DataExportPage extends ConsumerWidget {
                   : recordLabels.any((l) => l.isEffective),
             };
           }).toList(),
-          'goals': goals.map((g) => {
-            'id': g.id,
-            'title': g.title,
-            'description': g.description,
-            'plannedDuration': g.plannedDuration,
-            'actualDuration': g.actualDuration,
-            'status': g.status,
-            'completed': g.completed,
-            'userNote': g.userNote,
-            'aiReviewText': g.aiReviewText,
-            'aiReviewFeedback': g.aiReviewFeedback,
-            'startTime': DateTime.fromMillisecondsSinceEpoch(g.startTime).toIso8601String(),
-            'endTime': g.endTime != null ? DateTime.fromMillisecondsSinceEpoch(g.endTime!).toIso8601String() : null,
-            'createdAt': g.createdAt.toIso8601String(),
-          }).toList(),
-          'labels': labels.map((l) => {
-            'id': l.id,
-            'name': l.name,
-            'emoji': l.emoji,
-            'color': l.color,
-            'isPreset': l.isPreset,
-            'isEffective': l.isEffective,
-          }).toList(),
+          'goals': goals
+              .map((g) => {
+                    'id': g.id,
+                    'title': g.title,
+                    'description': g.description,
+                    'plannedDuration': g.plannedDuration,
+                    'actualDuration': g.actualDuration,
+                    'status': g.status,
+                    'completed': g.completed,
+                    'userNote': g.userNote,
+                    'aiReviewText': g.aiReviewText,
+                    'aiReviewFeedback': g.aiReviewFeedback,
+                    'startTime':
+                        DateTime.fromMillisecondsSinceEpoch(g.startTime)
+                            .toIso8601String(),
+                    'endTime': g.endTime != null
+                        ? DateTime.fromMillisecondsSinceEpoch(g.endTime!)
+                            .toIso8601String()
+                        : null,
+                    'createdAt': g.createdAt.toIso8601String(),
+                  })
+              .toList(),
+          'labels': labels
+              .map((l) => {
+                    'id': l.id,
+                    'name': l.name,
+                    'emoji': l.emoji,
+                    'color': l.color,
+                    'isPreset': l.isPreset,
+                    'isEffective': l.isEffective,
+                  })
+              .toList(),
         },
       };
 
@@ -314,15 +337,24 @@ class DataExportPage extends ConsumerWidget {
       final file = File('${directory.path}/timeanchor_export_$timestamp.json');
       await file.writeAsString(jsonString);
 
-      // 关闭加载对话框
+      // 关闭加载对话框（只关这一次）
       if (context.mounted) Navigator.pop(context);
 
-      // 分享文件
+      // 分享文件。单独 try：分享失败只提示，不影响已经写好的文件，
+      // 更不能因为 catch 里再 pop 一次而把整个导出页弹掉。
       if (context.mounted) {
-        await Share.shareXFiles(
-          [XFile(file.path)],
-          subject: '时光锚数据导出 - JSON格式',
-        );
+        try {
+          await Share.shareXFiles(
+            [XFile(file.path)],
+            subject: '时光锚数据导出 - JSON格式',
+          );
+        } catch (e) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('分享失败，文件已保存到：${file.path}')),
+            );
+          }
+        }
       }
     } catch (e) {
       // 关闭加载对话框

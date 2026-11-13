@@ -2,6 +2,8 @@
 
 > 把时间锚定在目标上 — 精确记录每次专注窗口内的应用使用轨迹
 
+当前版本：**v1.2.0+13** · 108 项测试通过 · Android 8.0+
+
 ## 产品简介
 
 时光锚是一款 Android 专注力追踪应用，核心逻辑：
@@ -15,7 +17,7 @@
 ## 核心功能
 
 - **目标管理**：创建专注目标，支持自由计时和定时两种模式
-- **实时监控**：通过无障碍服务精确记录目标期间每个 App 的使用时段
+- **实时监控**：UsageStats 为主通道重建使用会话，无障碍服务作为可选的秒级增强
 - **目标报告**：完成后查看专注分析、分心次数、应用分布饼图
 - **时间轴**：每日应用使用甘特图（基于 UsageStats API）
 - **趋势统计**：30 天目标完成趋势、智能目标时长建议
@@ -27,8 +29,8 @@
 
 | 来源 | 精确度 | 用途 |
 |------|--------|------|
-| AccessibilityService | 精确到秒 | 目标监控期间的应用切换记录 |
-| UsageStats API | 每日汇总 | 时间轴、全局统计 |
+| UsageStats API | 会话级，按事件重建 | 主通道：时间轴、目标期间与全天统计 |
+| AccessibilityService | 切换事件，秒级 | 可选增强：实时应用切换记录 |
 
 两轨数据严格隔离，通过 `goalId IS NULL / NOT NULL` 区分。
 
@@ -41,14 +43,16 @@
 
 ## 权限说明
 
-- **无障碍服务**：仅检测应用切换事件，不读取任何屏幕内容
-- **使用情况访问权限**：获取日常应用使用汇总
+- **使用情况访问权限（必需）**：读取系统 UsageStats，重建应用使用会话
+- **无障碍服务（可选）**：仅检测应用切换事件，提升实时性，不读取任何屏幕内容
 
-**所有数据仅存储在设备本地，不上传任何服务器。**
+**所有数据仅存储在设备本地，我们不会将数据上传到自建服务器。**
+
+唯一的例外是 AI 功能：主动使用「AI 复盘」「今日洞察」或「AI 助手」时，会把对应的时间汇总与应用名称发送给大模型服务方，不包含应用包名、聊天内容、屏幕内容或个人身份信息。不配置 AI 服务就不会产生这类外发请求。详见[隐私政策](docs/privacy_policy.html)。
 
 ## 隐私政策
 
-[查看隐私政策](https://YOUR_USERNAME.github.io/YOUR_REPO/privacy_policy.html)
+[查看隐私政策](docs/privacy_policy.html)（也可在 App 内「设置 → 隐私政策」查看）
 
 ## 构建运行
 
@@ -62,6 +66,27 @@ flutter run
 flutter build apk --release --no-tree-shake-icons
 ```
 
+正式分发前需在 `android/key.properties` 配置自己的 release keystore；仓库不包含签名文件、`local.properties` 和构建出的 APK。
+
+### AI 服务配置（不要把 Key 写进源码）
+
+推荐用构建期环境变量注入，源码/仓库里不出现 Key：
+
+```powershell
+$env:DEEPSEEK_API_KEY = "sk-..."
+flutter run --dart-define=DEEPSEEK_API_KEY=$env:DEEPSEEK_API_KEY --dart-define=LLM_PROVIDER=deepseek
+```
+
+或者直接构建本机演示包：
+
+```powershell
+$env:DEEPSEEK_API_KEY = "sk-..."
+./tool/build_deepseek.ps1
+```
+
+也可以在 App 内「设置 → AI 复盘服务」填 Key，并选择对应服务商（DeepSeek / 阿里云百炼）。
+`--dart-define` 只适合本机演示：Key 会进入 APK，可被反编译提取，演示完应撤销。
+
 ## License
 
-MIT
+[MIT](LICENSE)

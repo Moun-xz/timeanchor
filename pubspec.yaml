@@ -3,13 +3,18 @@ description: 时光锚 - 主动追踪目标期间的应用使用行为
 
 publish_to: 'none'
 
-version: 1.0.0+1
+version: 1.2.0+13
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
 
 dependencies:
   flutter:
+    sdk: flutter
+
+  # 中文本地化：日期选择器、文本选择菜单等 Material 内置组件需要它，
+  # 否则 showDatePicker 会弹英文月份和 OK/CANCEL
+  flutter_localizations:
     sdk: flutter
 
   # 状态管理
@@ -30,7 +35,8 @@ dependencies:
   fl_chart: ^0.66.2
 
   # 时间处理
-  intl: ^0.19.0
+  # 0.20.x 是 flutter_localizations 的硬性要求（它依赖 intl ^0.20.3）
+  intl: ^0.20.3
 
   # 权限管理
   permission_handler: ^11.3.0
@@ -40,9 +46,6 @@ dependencies:
 
   # HTTP 客户端（AI 复盘接口）
   http: ^1.2.0
-
-  # URL 启动器（打开链接）
-  url_launcher: ^6.2.0
 
   # 文件分享
   share_plus: ^9.0.0
@@ -67,8 +70,8 @@ flutter_launcher_icons:
   ios: false
   image_path: "assets/icon/app_icon.png"
   min_sdk_android: 21
-  adaptive_icon_background: "#6750A4"
-  adaptive_icon_foreground: "assets/icon/app_icon.png"
+  adaptive_icon_background: "assets/icon/app_icon_background.png"
+  adaptive_icon_foreground: "assets/icon/app_icon_foreground.png"
 
 flutter:
   uses-material-design: true

@@ -6,8 +6,11 @@
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
 
-    <!-- 无障碍服务（用于目标监控期间的 App 使用记录）-->
-    <uses-permission android:name="android.permission.BIND_ACCESSIBILITY_SERVICE" />
+    <!-- 无障碍服务由系统绑定，不需要（也不应该）申请 BIND_ACCESSIBILITY_SERVICE；
+         真正生效的是下面的 service + meta-data 声明。 -->
+
+    <!-- 引导用户把 App 加入省电白名单，降低无障碍服务被系统清掉的概率 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- 查询已安装应用权限（Android 11+，用于获取应用信息）-->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -23,11 +26,14 @@
     <!-- 开机自启（保持采集服务）-->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- 关闭云备份：数据库里是逐条行为明细，AI 服务密钥也存在 SharedPreferences，
+         打开 allowBackup 会让这两样随系统/厂商云备份一起离开设备。 -->
     <application
         android:label="时光锚"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/LaunchTheme">
@@ -54,6 +60,7 @@
             android:name=".AppAccessibilityService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="true"
+            android:stopWithTask="false"
             android:label="@string/accessibility_service_label">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -78,6 +85,20 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
+        </receiver>
+
+        <!-- 今日专注桌面小部件。exported=false：系统仍能投递
+             APPWIDGET_UPDATE，第三方应用不能。 -->
+        <receiver
+            android:name=".FocusWidgetProvider"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_focus_info" />
         </receiver>
 
     </application>

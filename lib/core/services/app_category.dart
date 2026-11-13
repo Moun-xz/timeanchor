@@ -127,14 +127,67 @@ class AppCategory {
   /// 关键词兜底规则，格式：[类别码, 关键词1, 关键词2, ...]
   /// 关键词均为小写，匹配包名子串。
   static const List<List<String>> _rules = [
-    [social, 'weibo', 'wechat', 'whatsapp', 'telegram', 'messenger', 'discord', 'snapchat'],
-    [video, 'douyin', 'bilibili', 'youtube', 'iqiyi', 'youku', 'netflix', 'tiktok', 'kuaishou'],
-    [game, 'tmgp', 'minecraft', 'roblox', 'pubg', 'genshin', 'honkai', 'supercell'],
+    [
+      social,
+      'weibo',
+      'wechat',
+      'whatsapp',
+      'telegram',
+      'messenger',
+      'discord',
+      'snapchat'
+    ],
+    [
+      video,
+      'douyin',
+      'bilibili',
+      'youtube',
+      'iqiyi',
+      'youku',
+      'netflix',
+      'tiktok',
+      'kuaishou'
+    ],
+    [
+      game,
+      'tmgp',
+      'minecraft',
+      'roblox',
+      'pubg',
+      'genshin',
+      'honkai',
+      'supercell'
+    ],
     [audio, 'cloudmusic', 'qqmusic', 'kugou', 'ximalaya', 'spotify', 'podcast'],
     [news, 'news', 'zhihu', 'toutiao', 'reddit'],
-    [study, 'chaoxing', 'xuetang', 'icourse163', 'zhihuishu', 'duolingo', 'ankidroid'],
-    [productivity, 'office', 'notion', 'trello', 'evernote', 'onedrive', 'dropbox'],
-    [shopping, 'taobao', 'tmall', 'jingdong', 'pinduoduo', 'amazon', 'ebay', 'shopee'],
+    [
+      study,
+      'chaoxing',
+      'xuetang',
+      'icourse163',
+      'zhihuishu',
+      'duolingo',
+      'ankidroid'
+    ],
+    [
+      productivity,
+      'office',
+      'notion',
+      'trello',
+      'evernote',
+      'onedrive',
+      'dropbox'
+    ],
+    [
+      shopping,
+      'taobao',
+      'tmall',
+      'jingdong',
+      'pinduoduo',
+      'amazon',
+      'ebay',
+      'shopee'
+    ],
     [browser, 'browser', 'chrome', 'firefox', 'webview'],
   ];
 
@@ -159,7 +212,8 @@ class AppCategory {
   static String labelOf(String code) => _labels[code] ?? '未分类';
 
   /// 是否为容易分心的类别
-  static bool isDistraction(String code) => distractionCategories.contains(code);
+  static bool isDistraction(String code) =>
+      distractionCategories.contains(code);
 
   /// 全部分类的键值对，供筛选器/图例使用
   static const Map<String, String> allLabels = _labels;
