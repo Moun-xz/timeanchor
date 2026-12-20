@@ -23,13 +23,9 @@ class DistractionHeatmapPage extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // 说明文字。
-              // 「分心」的口径必须写清楚：未打标签的记录也算在内，
-              // 不然用户第一次进来会发现「什么都被算成分心」。
               Text(
-                '上方时段分布取最近 7 天，下方星期分布取最近 4 周；'
-                '「分心」指打了休闲类标签（娱乐、刷视频、社交、购物等非有效标签）'
-                '或还没打标签的使用时长。',
+                '统计已结束目标中标为娱乐、社交、购物等休闲类的使用时长。'
+                '休息、其他和未标注的记录不计入分心。',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
                   height: 1.5,
@@ -65,7 +61,7 @@ class _HourlyHeatmapSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '时间段分布',
+          '按小时 · 近 7 天',
           style: theme.textTheme.titleMedium?.copyWith(
             fontWeight: FontWeight.w600,
           ),
@@ -77,7 +73,7 @@ class _HourlyHeatmapSection extends StatelessWidget {
                   child: Padding(
                     padding: const EdgeInsets.all(32),
                     child: Text(
-                      '暂无数据',
+                      '这段时间还没有标为休闲的目标记录',
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color:
                             theme.colorScheme.onSurface.withValues(alpha: 0.5),
@@ -127,7 +123,8 @@ class _HourlyHeatmapGrid extends StatelessWidget {
                 height: 24,
                 margin: const EdgeInsets.symmetric(horizontal: 2),
                 decoration: BoxDecoration(
-                  color: Colors.red.withValues(alpha: 0.2 + opacity * 0.6),
+                  color: Color.lerp(theme.colorScheme.surfaceContainerHighest,
+                      const Color(0xFFBE344F), opacity),
                   borderRadius: BorderRadius.circular(4),
                 ),
               );
@@ -142,12 +139,13 @@ class _HourlyHeatmapGrid extends StatelessWidget {
         GridView.builder(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 6,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount:
+                MediaQuery.textScalerOf(context).scale(12) > 15 ? 4 : 6,
             // 原来用 childAspectRatio: 2，格子在 360dp 屏上只有约 25dp 高，
             // 而里面是两行文字（约 33dp），有数据的格子必然纵向溢出。
             // 改成固定高度，和列数无关。
-            mainAxisExtent: 46,
+            mainAxisExtent: 12 + MediaQuery.textScalerOf(context).scale(36),
             crossAxisSpacing: 4,
             mainAxisSpacing: 4,
           ),
@@ -158,19 +156,13 @@ class _HourlyHeatmapGrid extends StatelessWidget {
             final duration = heatmap[timeSlotKey] ?? 0;
             final durationMinutes = duration / 60000;
             final opacity = maxDuration > 0 ? (duration / maxDuration) : 0.0;
-            // 底色最深处 alpha 到 0.8，深红上再压深红字会看不清，改白字
-            final textColor = opacity > 0.5
-                ? Colors.white
-                : (opacity > 0
-                    ? Colors.red.shade900
-                    : theme.colorScheme.onSurface);
-
+            final bg = Color.lerp(theme.colorScheme.surfaceContainerHighest,
+                const Color(0xFFBE344F), opacity)!;
+            final textColor =
+                bg.computeLuminance() > .179 ? Colors.black : Colors.white;
             return Container(
               decoration: BoxDecoration(
-                color: opacity > 0
-                    ? Colors.red.withValues(alpha: 0.2 + opacity * 0.6)
-                    : theme.colorScheme.surfaceContainerHighest
-                        .withValues(alpha: 0.3),
+                color: bg,
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(
                   color: opacity > 0
@@ -190,10 +182,12 @@ class _HourlyHeatmapGrid extends StatelessWidget {
                   ),
                   if (durationMinutes > 0)
                     Text(
-                      '${durationMinutes.toStringAsFixed(0)}m',
+                      durationMinutes < 1
+                          ? '<1m'
+                          : '${durationMinutes.toStringAsFixed(0)}m',
                       style: theme.textTheme.bodySmall?.copyWith(
                         fontSize: 10,
-                        color: textColor.withValues(alpha: 0.85),
+                        color: textColor,
                       ),
                     ),
                 ],
@@ -206,9 +200,9 @@ class _HourlyHeatmapGrid extends StatelessWidget {
         // 提示信息
         if (maxDurationMinutes > 0)
           Text(
-            '最易分心时段：${_findMostDistractedHour(heatmap)} (${maxDurationMinutes.toStringAsFixed(0)}分钟)',
+            '累计分心最多的时段：${_findMostDistractedHour(heatmap)} (${maxDurationMinutes < 1 ? '不足 1' : maxDurationMinutes.toStringAsFixed(0)} 分钟)',
             style: theme.textTheme.bodySmall?.copyWith(
-              color: Colors.red.shade700,
+              color: theme.colorScheme.onSurface,
               fontWeight: FontWeight.w500,
             ),
           ),
@@ -240,7 +234,7 @@ class _DailyHeatmapSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '星期分布',
+          '按星期 · 近 4 周',
           style: theme.textTheme.titleMedium?.copyWith(
             fontWeight: FontWeight.w600,
           ),
@@ -252,7 +246,7 @@ class _DailyHeatmapSection extends StatelessWidget {
                   child: Padding(
                     padding: const EdgeInsets.all(32),
                     child: Text(
-                      '暂无数据',
+                      '这段时间还没有标为休闲的目标记录',
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color:
                             theme.colorScheme.onSurface.withValues(alpha: 0.5),
@@ -333,7 +327,7 @@ class _DailyHeatmapGrid extends StatelessWidget {
                               widthFactor: opacity.clamp(0.0, 1.0),
                               child: Container(
                                 decoration: BoxDecoration(
-                                  color: Colors.orange.withValues(alpha: 0.75),
+                                  color: Colors.orange.withValues(alpha: 0.32),
                                   borderRadius: BorderRadius.circular(8),
                                 ),
                               ),
@@ -343,15 +337,12 @@ class _DailyHeatmapGrid extends StatelessWidget {
                           Center(
                             child: Text(
                               durationMinutes > 0
-                                  ? '${durationMinutes.toStringAsFixed(0)} 分钟'
-                                  : '无分心',
+                                  ? (durationMinutes < 1
+                                      ? '不足 1 分钟'
+                                      : '${durationMinutes.toStringAsFixed(0)} 分钟')
+                                  : '无记录',
                               style: theme.textTheme.bodySmall?.copyWith(
-                                color: durationMinutes > 0
-                                    ? (opacity > 0.55
-                                        ? Colors.white
-                                        : Colors.orange.shade900)
-                                    : theme.colorScheme.onSurface
-                                        .withValues(alpha: 0.5),
+                                color: theme.colorScheme.onSurface,
                                 fontWeight: FontWeight.w500,
                               ),
                             ),
@@ -370,9 +361,9 @@ class _DailyHeatmapGrid extends StatelessWidget {
         // 提示信息
         if (maxDurationMinutes > 0)
           Text(
-            '最易分心的日子：${weekdays[_findMostDistractedDay(heatmap) - 1]} (${maxDurationMinutes.toStringAsFixed(0)}分钟)',
+            '累计分心最多的星期：${weekdays[_findMostDistractedDay(heatmap) - 1]} (${maxDurationMinutes < 1 ? '不足 1' : maxDurationMinutes.toStringAsFixed(0)} 分钟)',
             style: theme.textTheme.bodySmall?.copyWith(
-              color: Colors.orange.shade700,
+              color: theme.colorScheme.onSurface,
               fontWeight: FontWeight.w500,
             ),
           ),

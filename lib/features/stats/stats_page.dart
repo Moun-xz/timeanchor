@@ -250,8 +250,7 @@ final completionRateTrendProvider =
       'completionRate': rate,
     };
   }).toList()
-    ..sort((a, b) =>
-        (a['date'] as DateTime).compareTo(b['date'] as DateTime));
+    ..sort((a, b) => (a['date'] as DateTime).compareTo(b['date'] as DateTime));
   return trend;
 });
 
@@ -395,7 +394,7 @@ class _TodayGoalOverviewCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 16),
                     _StatItem(
-                      label: '已完成',
+                      label: '已结束',
                       value: '$completedGoals',
                       color: AppTheme.secondaryInk(theme.brightness),
                     ),
@@ -412,7 +411,9 @@ class _TodayGoalOverviewCard extends StatelessWidget {
                   children: [
                     _StatItem(
                       label: '自评完成率',
-                      value: '${(completionRate * 100).toStringAsFixed(0)}%',
+                      value: completedGoals == 0
+                          ? '—'
+                          : '${(completionRate * 100).toStringAsFixed(0)}%',
                       color: completionRate > 0.5
                           ? AppTheme.secondaryInk(theme.brightness)
                           : AppTheme.accentInk(theme.brightness),
@@ -420,7 +421,9 @@ class _TodayGoalOverviewCard extends StatelessWidget {
                     const SizedBox(width: 16),
                     _StatItem(
                       label: '使用总时长',
-                      value: todayTotalUsage.formatDurationShort(),
+                      value: todayTotalUsage == 0
+                          ? '0 分钟'
+                          : todayTotalUsage.formatDurationShort(),
                       color: AppTheme.primaryColor,
                     ),
                   ],
@@ -437,14 +440,6 @@ class _TodayGoalOverviewCard extends StatelessWidget {
                       valueColor:
                           AlwaysStoppedAnimation(AppTheme.secondaryColor),
                       minHeight: 8,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '完成率: ${(completionRate * 100).toStringAsFixed(1)}%',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: AppTheme.secondaryColor,
-                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],
@@ -507,13 +502,15 @@ class _StatItem extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-              color: color,
-            ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(value,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  color: color,
+                )),
           ),
           Text(
             label,
@@ -1103,4 +1100,3 @@ class _ToggleBtn extends StatelessWidget {
     );
   }
 }
-

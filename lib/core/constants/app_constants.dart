@@ -80,7 +80,7 @@ class CategoryColors {
 /// 已经是 1.1.8」这种评委一眼就能看出的不一致。发版时同步改 pubspec 与
 /// 这里的 version（test/app_info_test.dart 会校验两者是否一致）。
 class AppInfo {
-  static const String version = '1.2.0';
+  static const String version = '1.3.0';
   static const String tagline = '觉察即改变';
   static String get displayVersion => 'v$version · $tagline';
 }

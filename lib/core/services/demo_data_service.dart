@@ -1,5 +1,6 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../accounts/profile.dart';
 
 import '../database/app_database.dart';
 import '../utils/app_logger.dart';
@@ -19,7 +20,7 @@ import '../utils/label_semantics.dart';
 class DemoDataService {
   DemoDataService._();
 
-  static const _flagKey = 'demo_data_injected_v1';
+  static String get _flagKey => Profile.key('demo_data_injected_v1');
 
   /// 是否已经注入过演示数据（防止重复注入造成数字翻倍）。
   static Future<bool> isInjected() async {

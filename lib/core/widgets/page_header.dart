@@ -123,9 +123,15 @@ class AppHeaderButton extends StatelessWidget {
             child: Icon(
               icon,
               size: 20,
-              color: filled
-                  ? Colors.white
-                  : (isDark ? AppTheme.textOnDarkSecondary : color),
+              color: onPressed == null
+                  ? Theme.of(context).disabledColor
+                  : filled
+                      ? Colors.white
+                      : (isDark
+                          ? AppTheme.textOnDarkSecondary
+                          : color == AppTheme.warningColor
+                              ? AppTheme.warningInk(Brightness.light)
+                              : color),
             ),
           ),
         ),
@@ -226,7 +232,7 @@ class AppEmptyState extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(28),
         child: Column(
           mainAxisSize: MainAxisSize.min,

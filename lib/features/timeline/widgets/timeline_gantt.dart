@@ -65,9 +65,10 @@ class _TimelineGanttState extends ConsumerState<TimelineGantt> {
   @override
   void didUpdateWidget(TimelineGantt oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final oldIds = oldWidget.records.map((r) => r.id).join(',');
-    final newIds = widget.records.map((r) => r.id).join(',');
-    if (widget.loadRecordLabels && oldIds != newIds) {
+    // 打标签不会改变 ID，新的查询结果仍需重读颜色。
+    if (widget.loadRecordLabels &&
+        (!oldWidget.loadRecordLabels ||
+            !identical(oldWidget.records, widget.records))) {
       _loadRecordLabelColors();
     }
   }
@@ -80,11 +81,12 @@ class _TimelineGanttState extends ConsumerState<TimelineGantt> {
   }
 
   Future<void> _loadRecordLabelColors() async {
+    final records = widget.records;
     final db = ref.read(databaseProvider);
     final labels = await db.getAllLabels();
     final labelMap = {for (final label in labels) label.id: label};
-    final mappings = await db.getAllLabelMappingsByRecordIds(
-        widget.records.map((r) => r.id).toList());
+    final mappings = await db
+        .getAllLabelMappingsByRecordIds(records.map((r) => r.id).toList());
     final colors = <int, Color>{};
     for (final mapping in mappings) {
       final label = labelMap[mapping.labelId];
@@ -92,7 +94,7 @@ class _TimelineGanttState extends ConsumerState<TimelineGantt> {
         colors[mapping.recordId] = Color(label.color);
       }
     }
-    if (mounted) {
+    if (mounted && identical(records, widget.records)) {
       setState(() => _recordLabelColors = colors);
     }
   }
@@ -292,8 +294,8 @@ class _DayOverviewCard extends ConsumerWidget {
     // 与系统屏幕时间的口径差（桌面/系统界面/本应用/碎片），由最近一次
     // 重建时的原生核算产出。手动同步会覆盖最近 7 天，自动同步只覆盖
     // 今天，所以只有跑过重建的日期才有这行说明。
-    final excluded =
-        ref.watch(usageExcludedSummaryProvider)[DateTime(date.year, date.month, date.day)];
+    final excluded = ref.watch(usageExcludedSummaryProvider)[
+        DateTime(date.year, date.month, date.day)];
     // 和左侧每个 App 的时长、统计页的分布图共用同一份记录。
     // 不再用 queryUsageStats 的日累计值做“系统使用”，否则历史日期会显示
     // 今天早上的时长，和下面每行 App 的数字完全对不上。
@@ -310,8 +312,9 @@ class _DayOverviewCard extends ConsumerWidget {
     final lastEndMs = records.isEmpty
         ? null
         : records.map((r) => r.endTime).reduce((a, b) => a > b ? a : b);
-    final last =
-        lastEndMs == null ? null : DateTime.fromMillisecondsSinceEpoch(lastEndMs);
+    final last = lastEndMs == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(lastEndMs);
     // 跨天记录会被裁到 23:59:59.999，但旧数据可能正好落在次日 00:00。
     // 显示时归到当天 23:59，避免出现「00:00–00:00」这种看不懂的时段。
     final nextDayStart = DateTime(date.year, date.month, date.day + 1);
@@ -422,10 +425,10 @@ class _DayOverviewCard extends ConsumerWidget {
           if (excluded != null && excluded.totalMs > 0) ...[
             Text(
               '未计入系统屏幕时间：锁屏约 ${_minutesOf(excluded.lockscreenMs)} 分'
-                  ' · 桌面约 ${_minutesOf(excluded.launcherMs)} 分'
-                  ' · 系统界面约 ${_minutesOf(excluded.overlayMs)} 分'
-                  ' · 本应用约 ${_minutesOf(excluded.selfMs)} 分'
-                  ' · 微小碎片约 ${_minutesOf(excluded.fragmentMs)} 分',
+              ' · 桌面约 ${_minutesOf(excluded.launcherMs)} 分'
+              ' · 系统界面约 ${_minutesOf(excluded.overlayMs)} 分'
+              ' · 本应用约 ${_minutesOf(excluded.selfMs)} 分'
+              ' · 微小碎片约 ${_minutesOf(excluded.fragmentMs)} 分',
               style: theme.textTheme.labelSmall?.copyWith(
                 fontSize: 9,
                 color: theme.colorScheme.onSurface.withValues(alpha: 0.38),
@@ -434,8 +437,8 @@ class _DayOverviewCard extends ConsumerWidget {
             const SizedBox(height: 2),
             Text(
               '本应用 ${totalMs.formatDurationShort()} + 以上 ≈ '
-                  '${(totalMs + excluded.totalMs).formatDurationShort()}'
-                  '（可与系统屏幕时间对照，为近似值）',
+              '${(totalMs + excluded.totalMs).formatDurationShort()}'
+              '（可与系统屏幕时间对照，为近似值）',
               style: theme.textTheme.labelSmall?.copyWith(
                 fontSize: 9,
                 color: theme.colorScheme.onSurface.withValues(alpha: 0.38),
@@ -1098,16 +1101,15 @@ class _GanttRowState extends ConsumerState<_GanttRow> {
               final color =
                   labelColor ?? _colorForCategory(seg.first.appCategory);
               final minutes = (seg.duration / 60000).round();
-              final spanMinutes =
-                  ((visibleEnd - visibleStart) / 60000).round();
+              final spanMinutes = ((visibleEnd - visibleStart) / 60000).round();
               final spanMs = visibleEnd - visibleStart;
               final solidBlocks = [
-                for (final (s, e) in solidUsageRanges(
-                    seg, visibleStart, visibleEnd))
+                for (final (s, e)
+                    in solidUsageRanges(seg, visibleStart, visibleEnd))
                   (
                     left: (s - visibleStart) / spanMs * barWidth,
-                    width:
-                        ((e - s) / spanMs * barWidth).clamp(1.0, double.infinity),
+                    width: ((e - s) / spanMs * barWidth)
+                        .clamp(1.0, double.infinity),
                   ),
               ];
 
@@ -1116,8 +1118,8 @@ class _GanttRowState extends ConsumerState<_GanttRow> {
                 top: 10,
                 bottom: 10,
                 width: hitWidth,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
                   onTap: () => widget.onTap(seg),
                   onLongPress: widget.onRecordLongPress != null
                       ? () => widget.onRecordLongPress!(seg)

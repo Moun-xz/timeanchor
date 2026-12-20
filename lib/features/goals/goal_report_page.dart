@@ -8,6 +8,7 @@ import '../../core/utils/focus_level.dart';
 import '../../core/utils/label_semantics.dart';
 import 'goal_history_page.dart';
 import 'share_card_widget.dart';
+import '../../core/widgets/usage_label_sheet.dart';
 
 // ─── Provider：记录的标签（可刷新） ───
 final _recordLabelsProvider =
@@ -19,11 +20,6 @@ final _recordLabelsProvider =
   final labels = await db.getAllLabels();
   final labelId = mappings.first.labelId;
   return labels.where((l) => l.id == labelId).firstOrNull;
-});
-
-// ─── Provider：所有标签列表 ───
-final _allLabelsProvider = FutureProvider.autoDispose<List<UserLabel>>((ref) {
-  return ref.watch(databaseProvider).getAllLabels();
 });
 
 /// 目标报告页面
@@ -127,7 +123,7 @@ class _GoalReportPageState extends ConsumerState<GoalReportPage> {
 
     final focusRate = labeledRecordCount == 0 || goalTotalTime <= 0
         ? null
-        : effectiveTime / goalTotalTime;
+        : (effectiveTime / goalTotalTime).clamp(0.0, 1.0);
     final totalMinutes = (goalTotalTime / 60000).round();
 
     // 构建日期范围字符串
@@ -497,142 +493,83 @@ class _ActivityRow extends ConsumerWidget {
 
     return labelAsync.when(
       data: (label) {
-        // 颜色根据标签 isEffective 决定
-        Color rowColor;
-        Widget labelBadge;
-
-        if (label == null) {
-          rowColor =
-              theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4);
-          labelBadge = GestureDetector(
-            onTap: () =>
-                _showLabelPicker(context, ref, record, sourceIds, goalId),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                border: Border.all(
-                  color: theme.colorScheme.outline.withValues(alpha: 0.5),
-                ),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.add,
-                      size: 12,
-                      color:
-                          theme.colorScheme.onSurface.withValues(alpha: 0.5)),
-                  const SizedBox(width: 2),
-                  Text(
-                    '打标签',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        } else {
-          final labelColor = Color(label.color);
-          final isEffective = label.isEffective;
-          rowColor = labelColor.withValues(alpha: 0.08);
-          labelBadge = GestureDetector(
-            onTap: () =>
-                _showLabelPicker(context, ref, record, sourceIds, goalId),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: labelColor.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: labelColor.withValues(alpha: 0.4)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(label.emoji, style: const TextStyle(fontSize: 11)),
-                  const SizedBox(width: 3),
-                  Text(
-                    label.name,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: labelColor,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(width: 3),
-                  Icon(
-                    isEffective
-                        ? Icons.check_circle
-                        : Icons.remove_circle_outline,
-                    size: 11,
-                    color: labelColor,
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-
-        return GestureDetector(
-          onTap: () =>
-              _showLabelPicker(context, ref, record, sourceIds, goalId),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(
-              color: rowColor,
+        final colors = theme.colorScheme;
+        final tint = label == null ? colors.primary : Color(label.color);
+        final labelBadge = Container(
+          constraints:
+              BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .33),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            color:
+                Color.alphaBlend(tint.withValues(alpha: .14), colors.surface),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: tint.withValues(alpha: .38)),
+          ),
+          child: Text(label == null ? '＋ 打标签' : '${label.emoji} ${label.name}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                  color: colors.onSurface, fontWeight: FontWeight.w600)),
+        );
+        return Material(
+            color:
+                Color.alphaBlend(tint.withValues(alpha: .055), colors.surface),
+            shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: label != null
-                    ? Color(label.color).withValues(alpha: 0.25)
-                    : theme.colorScheme.outline.withValues(alpha: 0.15),
-              ),
+              side: BorderSide(color: colors.outlineVariant),
             ),
-            child: Row(
-              children: [
-                // 左侧：App 名 + 时间段
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        record.appName,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        timeRange,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurface
-                              .withValues(alpha: 0.5),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                // 右侧：时长 + 标签徽章
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => _showLabelPicker(context, ref),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                child: Row(
                   children: [
-                    Text(
-                      durationStr,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color:
-                            theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                    // 左侧：App 名 + 时间段
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            record.appName,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            timeRange,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurface
+                                  .withValues(alpha: 0.5),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    labelBadge,
+                    // 右侧：时长 + 标签徽章
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          durationStr,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: theme.colorScheme.onSurface
+                                .withValues(alpha: 0.7),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        labelBadge,
+                      ],
+                    ),
                   ],
                 ),
-              ],
-            ),
-          ),
-        );
+              ),
+            ));
       },
       loading: () => Container(
         height: 64,
@@ -663,232 +600,15 @@ class _ActivityRow extends ConsumerWidget {
     );
   }
 
-  /// 弹出标签选择器
-  void _showLabelPicker(
-    BuildContext context,
-    WidgetRef ref,
-    AppUsageRecord record,
-    List<int> sourceIds,
-    int goalId,
-  ) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      // 背景/圆角/拖动条由主题的 bottomSheetTheme 统一提供
-      builder: (context) => _LabelPickerSheet(
-          record: record, sourceIds: sourceIds, goalId: goalId),
-    );
-  }
-}
-
-/// 标签选择底部弹窗
-class _LabelPickerSheet extends ConsumerWidget {
-  final AppUsageRecord record;
-
-  /// 这段合并记录覆盖的全部原始记录 id
-  final List<int> sourceIds;
-
-  /// 所属目标 id，打完标签要连复盘区的 provider 一起失效
-  final int goalId;
-
-  const _LabelPickerSheet({
-    required this.record,
-    required this.sourceIds,
-    required this.goalId,
-  });
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final allLabelsAsync = ref.watch(_allLabelsProvider);
-    final currentLabelAsync = ref.watch(_recordLabelsProvider(record.id));
-
-    final durationMin = record.duration ~/ 60000;
-    final durationSec = (record.duration % 60000) ~/ 1000;
-    final startDt = DateTime.fromMillisecondsSinceEpoch(record.startTime);
-    final endDt = DateTime.fromMillisecondsSinceEpoch(record.endTime);
-
-    return Padding(
-      padding: EdgeInsets.only(
-        left: 20,
-        right: 20,
-        top: 4,
-        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 拖动条由主题的 bottomSheetTheme 统一提供
-
-          // 应用信息
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      record.appName,
-                      style: theme.textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    Text(
-                      '${startDt.hour.toString().padLeft(2, '0')}:${startDt.minute.toString().padLeft(2, '0')} - '
-                      '${endDt.hour.toString().padLeft(2, '0')}:${endDt.minute.toString().padLeft(2, '0')}  ·  '
-                      '${durationMin > 0 ? "$durationMin分" : ""}$durationSec秒',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color:
-                            theme.colorScheme.onSurface.withValues(alpha: 0.5),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-
-          // 说明文字
-          Text(
-            '这段时间是专注还是分心？',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // 标签网格
-          allLabelsAsync.when(
-            data: (labels) => currentLabelAsync.when(
-              data: (currentLabel) {
-                return Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    ...labels.map((label) {
-                      final isSelected = currentLabel?.id == label.id;
-                      final labelColor = Color(label.color);
-                      return GestureDetector(
-                        onTap: () async {
-                          final db = ref.read(databaseProvider);
-                          // 打到这一段覆盖的全部原始记录上，否则统计只会算到第一段碎片
-                          await db.tagRecords(
-                              recordIds: sourceIds, labelId: label.id);
-
-                          // 刷新标签显示。这里全是目标轨道（goalId != null）的
-                          // 记录，不需要 refreshDailyStat——它只统计 UsageStats
-                          // 轨道，对这个调用是无效开销。
-                          ref.invalidate(_recordLabelsProvider(record.id));
-                          for (final id in sourceIds) {
-                            ref.invalidate(_recordLabelsProvider(id));
-                          }
-                          ref.invalidate(_goalStatsProvider);
-                          ref.invalidate(_goalRecordsProvider);
-                          ref.invalidate(_goalReviewProvider);
-                          if (context.mounted) Navigator.pop(context);
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: isSelected
-                                ? labelColor.withValues(alpha: 0.25)
-                                : labelColor.withValues(alpha: 0.08),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: isSelected
-                                  ? labelColor
-                                  : labelColor.withValues(alpha: 0.3),
-                              width: isSelected ? 2 : 1,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(label.emoji,
-                                  style: const TextStyle(fontSize: 16)),
-                              const SizedBox(width: 6),
-                              Text(
-                                label.name,
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: labelColor,
-                                  fontWeight: isSelected
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                ),
-                              ),
-                              if (isSelected) ...[
-                                const SizedBox(width: 4),
-                                Icon(Icons.check, size: 14, color: labelColor),
-                              ],
-                            ],
-                          ),
-                        ),
-                      );
-                    }),
-                    // 清除标签按钮
-                    if (currentLabel != null)
-                      GestureDetector(
-                        onTap: () async {
-                          final db = ref.read(databaseProvider);
-                          // 清除也必须覆盖合并段的所有原始碎片：record.id 只是
-                          // 第一条的 id，只删它的话其余碎片仍带着旧标签参与
-                          // 统计，行上看着没标签、上面的有效时间却还在算它
-                          // （与上方打标签路径对称）。
-                          await (db.delete(db.recordLabelMappings)
-                                ..where((t) => t.recordId.isIn(sourceIds)))
-                              .go();
-                          ref.invalidate(_recordLabelsProvider(record.id));
-                          for (final id in sourceIds) {
-                            ref.invalidate(_recordLabelsProvider(id));
-                          }
-                          ref.invalidate(_goalStatsProvider);
-                          ref.invalidate(_goalReviewProvider);
-                          if (context.mounted) Navigator.pop(context);
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 8),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: theme.colorScheme.outline
-                                  .withValues(alpha: 0.3),
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.close,
-                                  size: 14,
-                                  color: theme.colorScheme.onSurface
-                                      .withValues(alpha: 0.5)),
-                              const SizedBox(width: 4),
-                              Text(
-                                '清除标签',
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: theme.colorScheme.onSurface
-                                      .withValues(alpha: 0.5),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                );
-              },
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (e, _) => Text('加载失败: $e'),
-            ),
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => Text('加载失败: $e'),
-          ),
-        ],
-      ),
-    );
+  Future<void> _showLabelPicker(BuildContext context, WidgetRef ref) async {
+    final changed = await UsageLabelSheet(record: record, recordIds: sourceIds)
+        .show(context);
+    if (!context.mounted || changed != true) return;
+    for (final id in sourceIds) {
+      ref.invalidate(_recordLabelsProvider(id));
+    }
+    ref.invalidate(_goalStatsProvider(goalId));
+    ref.invalidate(_goalReviewProvider);
   }
 }
 
@@ -1916,9 +1636,10 @@ List<GoalRecordSegment> _mergeAdjacentRecords(
           next.endTime > current.endTime ? next.endTime : current.endTime;
       current = current.copyWith(
         endTime: newEnd,
-        duration: newEnd - current.startTime,
+        // 合并只改变展示，应用在后台的间隔不算使用时长。
+        duration: current.duration + next.duration,
       );
-      currentIds = [...currentIds, next.id];
+      currentIds.add(next.id);
     } else {
       merged.add(GoalRecordSegment(display: current, sourceIds: currentIds));
       current = next;
@@ -2055,8 +1776,9 @@ Future<Map<String, dynamic>> _calculateReviewDataStatic(
 
   // 专注度分母用目标实际时长（含息屏），而非仅 App 使用时间
   // 这样全程不用手机也能有合理的专注度，而非 0%
-  final effectiveRatio =
-      goalTotalTime > 0 ? totalEffectiveTime / goalTotalTime : 0.0;
+  final effectiveRatio = goalTotalTime > 0
+      ? (totalEffectiveTime / goalTotalTime).clamp(0.0, 1.0)
+      : 0.0;
 
   // 分心 App 按时长降序排序
   final topDistractionApps = distractionApps.entries.toList()
@@ -2071,7 +1793,8 @@ Future<Map<String, dynamic>> _calculateReviewDataStatic(
     // AI 复盘所需额外数据
     'goalTotalTime': goalTotalTime,
     'screenOffTime':
-        goalTotalTime - records.fold<int>(0, (s, r) => s + r.duration),
+        (goalTotalTime - records.fold<int>(0, (s, r) => s + r.duration))
+            .clamp(0, goalTotalTime),
     'topEffectiveApps': (effectiveApps.entries.toList()
           ..sort((a, b) => b.value.compareTo(a.value)))
         .take(3)

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -31,18 +32,19 @@ class _PermissionStatusBannerState extends ConsumerState<PermissionStatusBanner>
     with WidgetsBindingObserver {
   bool _checked = false;
   bool _usageOk = false;
-  bool _lastOk = false;
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     // 等系统服务就绪，太早查 MIUI 会误报未授权
-    Future.delayed(const Duration(milliseconds: 800), _check);
+    _timer = Timer(const Duration(milliseconds: 800), _check);
   }
 
   @override
   void dispose() {
+    _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -51,7 +53,8 @@ class _PermissionStatusBannerState extends ConsumerState<PermissionStatusBanner>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 用户从系统设置页回来时重新检测，权限一开提示条自动消失
     if (state == AppLifecycleState.resumed) {
-      Future.delayed(const Duration(milliseconds: 1000), _check);
+      _timer?.cancel();
+      _timer = Timer(const Duration(seconds: 1), _check);
     }
   }
 
@@ -65,18 +68,18 @@ class _PermissionStatusBannerState extends ConsumerState<PermissionStatusBanner>
     }
     if (!mounted) return;
 
+    final newlyGranted = _checked && !_usageOk && usageOk;
     setState(() {
       _usageOk = usageOk;
       _checked = true;
     });
 
-    if (usageOk && !_lastOk) {
+    if (newlyGranted) {
       // 只在「从缺权限变成权限齐全」时触发一次同步。
       // 之前每次 resume 都发一次，权限页/设置页/时间轴会同时请求，
       // 同步互相打断，用户看到的就是"同步时间不对/一直在同步"。
       requestUsageDataSyncAfterPermission(ref);
     }
-    _lastOk = usageOk;
   }
 
   @override

@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'dart:io';
 import 'dart:convert';
 import '../../core/database/app_database.dart';
+import '../../core/constants/app_constants.dart';
 import '../../core/services/app_category.dart';
 
 /// 数据导出页面
@@ -264,7 +265,7 @@ class DataExportPage extends ConsumerWidget {
       // 生成 JSON 内容
       final json = {
         'exportTime': DateTime.now().toIso8601String(),
-        'version': '1.1.0',
+        'version': AppInfo.version,
         'data': {
           'records': records.map((r) {
             final recordLabels = labelMap[r.id] ?? const <RecordLabelInfo>[];

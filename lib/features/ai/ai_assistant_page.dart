@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../core/accounts/profile.dart';
 
 import '../stats/stats_page.dart'
     show dailyAppUsageProvider, dailyUsageTotalProvider;
@@ -11,6 +12,7 @@ import '../../core/services/chat_history_store.dart';
 import '../../core/services/llm_service.dart';
 import '../../core/services/usage_sync_coordinator.dart';
 import '../../core/utils/app_logger.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_gradient_button.dart';
 import '../../core/widgets/page_header.dart';
 import '../goals/widgets/permission_status_banner.dart';
@@ -35,6 +37,9 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
   final _inputController = TextEditingController();
   final _scrollController = ScrollController();
   bool _sending = false;
+  int _request = 0;
+  bool _followLatest = true;
+  bool _scrollPending = false;
   bool _contextReady = false;
   Future<void>? _contextFuture;
   ProviderSubscription<UsageSyncState>? _syncSub;
@@ -52,7 +57,8 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
   String? _insightError;
   StreamSubscription<String>? _insightSub;
 
-  static const _insightPrefPrefix = 'ai_insight_';
+  late String _insightDay;
+  final _insightPrefPrefix = Profile.key('ai_insight_');
 
   String get _todayInsightKey {
     final n = DateTime.now();
@@ -60,7 +66,7 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
         '${n.day.toString().padLeft(2, '0')}';
   }
 
-  String get _todayInsightTotalKey => '${_todayInsightKey}_total';
+  String get _todayInsightTotalKey => '${_insightDay}_total';
 
   // 常用提问，降低「不知道能问什么」的门槛
   static const _quickPrompts = [
@@ -73,6 +79,7 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
   @override
   void initState() {
     super.initState();
+    _insightDay = _todayInsightKey;
     WidgetsBinding.instance.addObserver(this);
     // 小智在 IndexedStack 里，App 启动时就会 build，那时时间轴还没同步完，
     // 首次 _prepareContext 读到的很可能是空数据。同步成功后必须重读一次，
@@ -114,6 +121,16 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (_insightDay != _todayInsightKey) {
+        _insightDay = _todayInsightKey;
+        unawaited(_insightSub?.cancel());
+        setState(() {
+          _insightText = '';
+          _insightError = null;
+          _insightPhase = _InsightPhase.loadingCache;
+        });
+        _loadInsightCache();
+      }
       // 从时间轴/设置切回来时，数据可能刚补完，重新取一次上下文。
       _prepareContext();
     }
@@ -155,11 +172,13 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
 
   Future<void> _cacheInsight(String value, {int? totalMs}) async {
     if (value.trim().isEmpty) return;
+    final day = _insightDay;
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_todayInsightKey, value);
+      if (!mounted) return;
+      await prefs.setString(day, value);
       if (totalMs != null) {
-        await prefs.setInt(_todayInsightTotalKey, totalMs);
+        await prefs.setInt('${day}_total', totalMs);
       }
     } catch (_) {
       // 缓存失败只影响下次进入是否需要重生成，不影响本次展示
@@ -178,6 +197,7 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
     if (!mounted) return;
     if (_messages.isNotEmpty || restored.isEmpty) return;
     setState(() => _messages.addAll(restored));
+    _scrollToBottom();
   }
 
   /// 把当前对话写入磁盘。在每轮结束（而非流式过程中）调用，
@@ -203,10 +223,14 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
         ],
       ),
     );
-    if (ok != true) return;
+    if (!mounted || ok != true) return;
+    _cancelReply();
+    setState(() {
+      _messages.clear();
+      _error = null;
+      _followLatest = true;
+    });
     await ChatHistoryStore.clear();
-    if (!mounted) return;
-    setState(_messages.clear);
   }
 
   Future<void> _generateInsight() async {
@@ -214,14 +238,14 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
         _insightPhase == _InsightPhase.streaming) {
       return;
     }
+    final day = _insightDay = _todayInsightKey;
     await _insightSub?.cancel();
-
+    if (!mounted || _insightDay != day) return;
     setState(() {
       _insightPhase = _InsightPhase.preparing;
       _insightText = '';
       _insightError = null;
     });
-    _scrollToBottom();
 
     final db = ref.read(databaseProvider);
     final now = DateTime.now();
@@ -263,7 +287,7 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
           : ((totalMs - previousSystemTotal) / 60000).round();
 
       if (totalMs <= 0) {
-        if (!mounted) return;
+        if (!mounted || _insightDay != day) return;
         setState(() {
           _insightPhase = _InsightPhase.error;
           _insightError = '今天还没有使用记录。到「时间轴」同步一次后，再生成今日洞察。';
@@ -280,17 +304,17 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
           topApps: topApps,
           diffMinutes: diff,
         );
-        if (!mounted) return;
+        if (!mounted || _insightDay != day) return;
         setState(() {
           _insightText = localText;
           _insightPhase = _InsightPhase.done;
         });
         await _cacheInsight(localText, totalMs: totalMs);
-        _scrollToBottom();
+
         return;
       }
 
-      if (!mounted) return;
+      if (!mounted || _insightDay != day) return;
       setState(() => _insightPhase = _InsightPhase.streaming);
 
       _insightSub = LlmService.streamDailyInsight(
@@ -303,11 +327,11 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
         diffFromYesterdayMinutes: diff,
       ).listen(
         (chunk) {
-          if (!mounted) return;
+          if (!mounted || _insightDay != day) return;
           setState(() => _insightText += chunk);
         },
         onDone: () async {
-          if (!mounted) return;
+          if (!mounted || _insightDay != day) return;
           if (_insightText.trim().isEmpty) {
             setState(() {
               _insightPhase = _InsightPhase.error;
@@ -317,20 +341,20 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
           }
           setState(() => _insightPhase = _InsightPhase.done);
           await _cacheInsight(_insightText, totalMs: totalMs);
-          _scrollToBottom();
         },
         onError: (e) {
-          if (!mounted) return;
+          if (!mounted || _insightDay != day) return;
           setState(() {
             _insightText = '';
             _insightPhase = _InsightPhase.error;
             _insightError = e is LlmException ? e.message : '$e';
           });
         },
+        cancelOnError: true,
       );
     } catch (e, st) {
       AppLogger.error('AI insight generate failed', e, st, 'AiChat');
-      if (!mounted) return;
+      if (!mounted || _insightDay != day) return;
       setState(() {
         _insightPhase = _InsightPhase.error;
         _insightError = '数据准备失败：$e';
@@ -473,116 +497,106 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
       if (!mounted) return;
       setState(() {
         _contextReady = true;
+        _dataContext = '';
         _prepFailed = true;
       });
     }
   }
 
-  Future<void> _send([String? preset]) async {
+  // 读取统计和配置时也属于正在发送，防止连点串话；取消后忽略旧请求的回调。
+  Future<void> _send([String? preset, bool retry = false]) async {
     final text = (preset ?? _inputController.text).trim();
     if (text.isEmpty || _sending) return;
-
-    _inputController.clear();
+    final request = ++_request;
+    bool active() => mounted && request == _request;
+    if (preset == null) _inputController.clear();
     setState(() {
-      _messages.add(ChatTurn(role: 'user', content: text));
+      _sending = true;
+      _followLatest = true;
+      if (!retry) _messages.add(ChatTurn(role: 'user', content: text));
+      _messages.add(const ChatTurn(role: 'assistant', content: ''));
       _error = null;
     });
     _scrollToBottom();
-    // 用户消息先落盘：即使回复失败，下次恢复也能看到问过什么
     unawaited(_persistChat());
 
-    // 每次发送前都重新读一次最新数据：用户可能刚同步完，
-    // 而页面启动时准备好的上下文还是“0 分钟”。
-    await _prepareContext();
-    if (!mounted) return;
-
-    final bool ready;
-    try {
-      ready = await LlmService.isReady().timeout(const Duration(seconds: 2));
-    } catch (e, st) {
-      AppLogger.error('Failed to read AI configuration', e, st, 'AiChat');
-      if (!mounted) return;
-      setState(() => _error = 'AI 配置读取失败，请重新进入应用后再试。');
-      return;
-    }
-    if (!ready) {
-      if (!mounted) return;
+    void finish([Object? error]) {
+      if (!active()) return;
+      _chatSub = null;
       setState(() {
-        _messages.add(
-          ChatTurn(role: 'assistant', content: _buildLocalReply(text)),
-        );
+        if (_messages.last.content.trim().isEmpty) {
+          _messages.removeLast();
+          _error = '未收到回复，请重试或检查 AI 服务配置。';
+        }
+        if (error != null) {
+          _error = error is LlmException ? error.message : '暂时无法获取回复，请稍后重试。';
+        }
+        _sending = false;
       });
       unawaited(_persistChat());
       _scrollToBottom();
-      return;
     }
 
-    await _chatSub?.cancel();
-    setState(() {
-      _messages.add(const ChatTurn(role: 'assistant', content: ''));
-      _sending = true;
-    });
-
     try {
+      await _prepareContext();
+      if (!active()) return;
+      final ready =
+          await LlmService.isReady().timeout(const Duration(seconds: 2));
+      if (!active()) return;
+      if (!ready) {
+        _messages.last =
+            ChatTurn(role: 'assistant', content: _buildLocalReply(text));
+        finish();
+        return;
+      }
       _chatSub = LlmService.streamChat(
         history: _messages.sublist(0, _messages.length - 1),
         dataContext: _dataContext,
       ).listen(
         (chunk) {
-          if (!mounted) return;
+          if (!active()) return;
           setState(() {
-            final last = _messages.last;
-            _messages[_messages.length - 1] =
-                ChatTurn(role: 'assistant', content: last.content + chunk);
+            _messages.last = ChatTurn(
+                role: 'assistant', content: _messages.last.content + chunk);
           });
           _scrollToBottom();
         },
-        onError: (e) {
-          if (!mounted) return;
-          setState(() {
-            if (_messages.isNotEmpty && _messages.last.content.isEmpty) {
-              _messages.removeLast();
-            }
-            _error = e is LlmException ? e.message : '$e';
-            _sending = false;
-          });
-          unawaited(_persistChat());
-        },
-        onDone: () {
-          if (!mounted) return;
-          setState(() {
-            if (_messages.isNotEmpty &&
-                _messages.last.role == 'assistant' &&
-                _messages.last.content.trim().isEmpty) {
-              _messages.removeLast();
-              _error = 'AI 服务没有返回内容，请重试；若持续失败请到设置检查 Key 与服务商。';
-            }
-            _sending = false;
-          });
-          unawaited(_persistChat());
-        },
+        onError: (Object error) => finish(error),
+        cancelOnError: true,
+        onDone: () => finish(),
       );
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        if (_messages.isNotEmpty && _messages.last.content.isEmpty) {
-          _messages.removeLast();
-        }
-        _error = '发送失败：$e';
-        _sending = false;
-      });
-      unawaited(_persistChat());
+      finish(e);
     }
   }
 
+  void _cancelReply() {
+    _request++;
+    unawaited(_chatSub?.cancel());
+    _chatSub = null;
+    if (_sending &&
+        _messages.isNotEmpty &&
+        _messages.last.content.trim().isEmpty) {
+      _messages.removeLast();
+    }
+    _sending = false;
+  }
+
+  void _stopReply() {
+    setState(_cancelReply);
+    unawaited(_persistChat());
+  }
+
+  // 每帧最多跟随一次，避免每个 token 都重启动画。上滑阅读时暂停跟随。
   void _scrollToBottom() {
+    if (_scrollPending || !_followLatest || _messages.isEmpty) return;
+    _scrollPending = true;
+    WidgetsBinding.instance.ensureVisualUpdate();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scrollController.hasClients) return;
-      _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOut,
-      );
+      _scrollPending = false;
+      if (!mounted || !_followLatest || !_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      if (position.extentAfter > 0) position.jumpTo(position.maxScrollExtent);
     });
   }
 
@@ -600,158 +614,210 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
     return SafeArea(
       bottom: false,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AppPageHeader(
-            title: '小智',
-            subtitle: '今日洞察 · 多维追问',
-            actions: [
-              IconButton(
-                tooltip: '清空对话',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.delete_sweep_outlined, size: 20),
-                onPressed: _confirmClearChat,
+      child: LayoutBuilder(builder: (context, size) {
+        final compact = size.maxHeight < 320;
+        final showPrompts = !keyboard && !_sending && !compact;
+        return Column(
+          children: [
+            if (!compact)
+              AppPageHeader(
+                title: '小智',
+                subtitle: '今日洞察 · 多轮追问',
+                actions: [
+                  IconButton(
+                    tooltip: '清空对话',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.delete_sweep_outlined, size: 20),
+                    onPressed: _messages.isEmpty ? null : _confirmClearChat,
+                  ),
+                  const SyncStatusPill(compact: true),
+                ],
               ),
-              const SizedBox(width: 4),
-              const SyncStatusPill(compact: true),
-            ],
-          ),
+            Expanded(child: _conversation(theme)),
+            if (showPrompts)
+              SizedBox(
+                height: 48,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    for (final p in _quickPrompts)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ActionChip(
+                          label: Text(p, style: theme.textTheme.labelLarge),
+                          onPressed: () => _send(p),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            _composer(
+                theme,
+                compact
+                    ? 1
+                    : keyboard
+                        ? 3
+                        : 4),
+          ],
+        );
+      }),
+    );
+  }
 
-          const PermissionStatusBanner(),
-
-          // ===== 对话流：洞察是第一条助手消息 =====
-          Expanded(
+  Widget _conversation(ThemeData theme) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        NotificationListener<ScrollMetricsNotification>(
+          onNotification: (event) {
+            if (event.depth == 0) _scrollToBottom();
+            return false;
+          },
+          child: NotificationListener<ScrollUpdateNotification>(
+            onNotification: (event) {
+              if (event.depth == 0 &&
+                  (event.dragDetails != null || !_followLatest)) {
+                final follow = event.metrics.extentAfter < 36;
+                if (_followLatest != follow)
+                  setState(() => _followLatest = follow);
+              }
+              return false;
+            },
             child: ListView.builder(
               controller: _scrollController,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              itemCount: _messages.length + 1,
+              itemCount: _messages.length + 1 + (_error == null ? 0 : 1),
               itemBuilder: (context, index) {
                 if (index == 0) {
-                  return _InsightBubble(
-                    phase: _insightPhase,
-                    text: _insightText,
-                    error: _insightError,
-                    onGenerate: _generateInsight,
-                  );
+                  return Column(children: [
+                    const PermissionStatusBanner(),
+                    _InsightBubble(
+                      phase: _insightPhase,
+                      text: _insightText,
+                      error: _insightError,
+                      onGenerate: _generateInsight,
+                    ),
+                    if (_prepFailed)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _NoticeBanner(
+                          icon: Icons.info_outline,
+                          text: '暂时没有完整的使用数据。可到「时间轴」同步后再提问。',
+                          onDismiss: () => setState(() => _prepFailed = false),
+                        ),
+                      ),
+                  ]);
                 }
-
+                if (index > _messages.length) {
+                  return Column(children: [
+                    _NoticeBanner(
+                      icon: Icons.error_outline,
+                      text: _error!,
+                      isError: true,
+                      onDismiss: () => setState(() => _error = null),
+                    ),
+                    if (_messages.last.role == 'user')
+                      TextButton.icon(
+                        onPressed: () => _send(_messages.last.content, true),
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('重试'),
+                      ),
+                  ]);
+                }
                 final m = _messages[index - 1];
-                final isUser = m.role == 'user';
-                if (!isUser && m.content.isEmpty && _sending) {
+                if (m.role == 'assistant' && m.content.isEmpty && _sending) {
                   return const _TypingBubble();
                 }
-                return _bubble(theme, m.content, isUser);
+                return _bubble(theme, m.content, m.role == 'user');
               },
             ),
           ),
-
-          // ===== 快捷提问：始终可用，不再只在“没有消息”时出现 =====
-          // 40 而不是贴着 Chip 高度：主题化的 Chip 内边距变大，且系统
-          // 字体放大时还会再长高，固定 36 会溢出画红条
-          if (!_sending)
-            SizedBox(
-              height: 40,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                children: [
-                  for (final p in _quickPrompts)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ActionChip(
-                        label: Text(p, style: const TextStyle(fontSize: 12)),
-                        onPressed: () => _send(p),
-                      ),
-                    ),
-                ],
-              ),
+        ),
+        if (!_followLatest && _messages.isNotEmpty)
+          Positioned(
+            right: 14,
+            bottom: 6,
+            child: IconButton.filledTonal(
+              tooltip: '回到最新消息',
+              onPressed: () {
+                setState(() => _followLatest = true);
+                _scrollToBottom();
+              },
+              icon: const Icon(Icons.arrow_downward_rounded),
             ),
+          ),
+      ],
+    );
+  }
 
-          if (_prepFailed)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
-              child: _NoticeBanner(
-                icon: Icons.warning_amber_rounded,
-                text: '暂时没读到完整的使用数据，回答可能不完整。到「时间轴」同步后会自动补上。',
-                onDismiss: () => setState(() => _prepFailed = false),
-              ),
-            ),
-
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: _NoticeBanner(
-                icon: Icons.error_outline,
-                text: _error!,
-                isError: true,
-                onDismiss: () => setState(() => _error = null),
-              ),
-            ),
-
-          // ===== 输入框 =====
-          Container(
-            // 底部安全区/导航条空间已经由 MainShell 统一预留，
-            // 这里不能再加一次 MediaQuery.padding.bottom：
-            // 在底部手势区较高的机型上会把输入框顶到屏幕中间，
-            // 下面留出一大块空白。
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surface.withValues(alpha: 0.86),
-              border: Border(
-                top: BorderSide(
-                  color:
-                      theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+  Widget _composer(ThemeData theme, int maxLines) {
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+      child: Material(
+        color: colors.surface,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(27),
+            side: BorderSide(color: colors.outlineVariant)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(6, 3, 4, 3),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _inputController,
+                  minLines: 1,
+                  maxLines: maxLines,
+                  textInputAction: TextInputAction.send,
+                  onEditingComplete: () {},
+                  onSubmitted: (_) => _send(),
+                  onTapOutside: (_) =>
+                      FocusManager.instance.primaryFocus?.unfocus(),
+                  decoration: InputDecoration(
+                    hintText: _contextReady ? '问问小智你的使用情况…' : '正在读取使用数据…',
+                    hintMaxLines: 1,
+                    hintStyle: theme.textTheme.bodyMedium
+                        ?.copyWith(color: colors.onSurfaceVariant),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    filled: false,
+                  ),
                 ),
               ),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _inputController,
-                    enabled: !_sending,
-                    minLines: 1,
-                    maxLines: 4,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _send(),
-                    decoration: InputDecoration(
-                      hintText: _contextReady ? '问问小智你的使用情况…' : '正在读取使用数据…',
-                      hintStyle: theme.textTheme.bodyMedium?.copyWith(
-                        color:
-                            theme.colorScheme.onSurface.withValues(alpha: 0.55),
-                        fontSize: 14,
-                      ),
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 10),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(22),
-                        borderSide: BorderSide.none,
-                      ),
-                      filled: true,
-                      fillColor: theme.colorScheme.surfaceContainerHighest
-                          .withValues(alpha: 0.6),
+              TextFieldTapRegion(
+                child: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _inputController,
+                  builder: (context, value, _) => IconButton.filled(
+                    tooltip: _sending ? '停止生成' : '发送',
+                    onPressed: _sending
+                        ? _stopReply
+                        : value.text.trim().isEmpty
+                            ? null
+                            : () => _send(),
+                    icon: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 160),
+                      child: Icon(
+                          _sending
+                              ? Icons.stop_rounded
+                              : Icons.arrow_upward_rounded,
+                          key: ValueKey(_sending),
+                          size: 22),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                _sending
-                    ? const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : IconButton.filled(
-                        onPressed: _send,
-                        icon: const Icon(Icons.send_rounded, size: 18),
-                      ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -766,10 +832,7 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
           maxWidth: MediaQuery.of(context).size.width * 0.78,
         ),
         decoration: BoxDecoration(
-          color: isUser
-              ? theme.colorScheme.primary
-              : theme.colorScheme.surfaceContainerHighest
-                  .withValues(alpha: 0.75),
+          color: isUser ? AppTheme.primaryDeep : theme.colorScheme.surface,
           borderRadius: BorderRadius.only(
             topLeft: const Radius.circular(16),
             topRight: const Radius.circular(16),
@@ -777,15 +840,16 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage>
             bottomRight: Radius.circular(isUser ? 4 : 16),
           ),
         ),
-        child: Text(
+        child: SelectionArea(
+            child: Text(
           text,
           style: theme.textTheme.bodyMedium?.copyWith(
             height: 1.6,
             color: isUser
-                ? Colors.white
+                ? theme.colorScheme.onPrimary
                 : theme.colorScheme.onSurface.withValues(alpha: 0.9),
           ),
-        ),
+        )),
       ),
     );
   }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import '../accounts/profile.dart';
 import '../database/app_database.dart';
 import '../utils/app_logger.dart';
 import 'accessibility_service.dart';
@@ -16,10 +17,10 @@ import 'accessibility_service.dart';
 class MaintenanceService {
   MaintenanceService._();
 
-  static const String _lastRunKey = 'startup_maintenance_at';
+  static String get _lastRunKey => Profile.key('startup_maintenance_at');
   // v2：上一版已经跑过 v1 修复，但并发同步产生的重复记录可能是在
   // v1 之后才写进去的，必须换 key 让新版本再执行一次“去重 + 修复”。
-  static const String _repairKey = 'usage_record_repair_v2';
+  static String get _repairKey => Profile.key('usage_record_repair_v2');
   static const Duration _interval = Duration(hours: 12);
 
   /// 启动维护只回看最近这么多天。

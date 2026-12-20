@@ -19,7 +19,7 @@ part 'app_database.g.dart';
   GoalTemplates
 ])
 class AppDatabase extends _$AppDatabase {
-  AppDatabase() : super(_openConnection());
+  AppDatabase({String profileId = ''}) : super(_openConnection(profileId));
 
   /// 测试专用：传入内存数据库，避免测试碰真实用户数据。
   AppDatabase.forTesting(QueryExecutor executor) : super(executor);
@@ -73,7 +73,8 @@ class AppDatabase extends _$AppDatabase {
         continue;
       }
       final columns =
-          await customSelect('PRAGMA table_info(${table.actualTableName})').get();
+          await customSelect('PRAGMA table_info(${table.actualTableName})')
+              .get();
       final names = columns.map((row) => row.read<String>('name')).toSet();
       for (final column in table.$columns) {
         if (!names.contains(column.name)) {
@@ -100,8 +101,10 @@ class AppDatabase extends _$AppDatabase {
     }
   }
 
-  static QueryExecutor _openConnection() {
-    return driftDatabase(name: 'looksee_db');
+  static QueryExecutor _openConnection(String id) {
+    if (id.isNotEmpty && !RegExp(r'^[a-f0-9]{64}$').hasMatch(id))
+      throw ArgumentError('profile');
+    return driftDatabase(name: id.isEmpty ? 'looksee_db' : 'looksee_db_$id');
   }
 
   // ===== 预设标签 =====
@@ -268,15 +271,26 @@ class AppDatabase extends _$AppDatabase {
   /// 与 [clearRecordsForDate] 的区别：后者会把目标监控记录（goalId != null）
   /// 一起删掉。全量重建当天 UsageStats 数据时必须用这个，否则会把目标期间的
   /// 秒级监控记录一并清掉。
-  Future<void> clearUsageStatsRecordsForDate(DateTime date) async {
+  Future<void> clearUsageStatsRecordsForDate(DateTime date,
+      {int since = 0}) async {
     final start = startOfDay(date);
     final end = startOfNextDay(date);
+    // 外键级联在本库未启用，清除旧行前要一并移除映射。
+    final ids = selectOnly(appUsageRecords)
+      ..addColumns([appUsageRecords.id])
+      ..where(appUsageRecords.date.isBiggerOrEqualValue(start) &
+          appUsageRecords.date.isSmallerThanValue(end) &
+          appUsageRecords.goalId.isNull() &
+          appUsageRecords.startTime.isBiggerOrEqualValue(since));
+    await (delete(recordLabelMappings)..where((r) => r.recordId.isInQuery(ids)))
+        .go();
     final removed = await (delete(appUsageRecords)
           ..where(
             (t) =>
                 t.date.isBiggerOrEqualValue(start) &
                 t.date.isSmallerThanValue(end) &
-                t.goalId.isNull(),
+                t.goalId.isNull() &
+                t.startTime.isBiggerOrEqualValue(since),
           ))
         .go();
     AppLogger.debug(
@@ -335,8 +349,26 @@ class AppDatabase extends _$AppDatabase {
   Future<bool> updateLabel(UserLabel label) =>
       update(userLabels).replace(label);
 
-  Future<int> deleteLabel(int id) =>
-      (delete(userLabels)..where((t) => t.id.equals(id))).go();
+  Future<int> deleteLabel(int id) => transaction(() async {
+        final affected = await (selectOnly(appUsageRecords, distinct: true)
+              ..addColumns([appUsageRecords.date])
+              ..join([
+                innerJoin(recordLabelMappings,
+                    recordLabelMappings.recordId.equalsExp(appUsageRecords.id))
+              ])
+              ..where(recordLabelMappings.labelId.equals(id) &
+                  appUsageRecords.goalId.isNull()))
+            .get();
+        await (delete(pinnedLabels)..where((r) => r.labelId.equals(id))).go();
+        await (delete(recordLabelMappings)..where((r) => r.labelId.equals(id)))
+            .go();
+        final count =
+            await (delete(userLabels)..where((t) => t.id.equals(id))).go();
+        for (final row in affected) {
+          await refreshDailyStat(row.read(appUsageRecords.date)!);
+        }
+        return count;
+      });
 
   // ===== 标签关联 =====
   Future<int> tagRecord({
@@ -389,6 +421,57 @@ class AppDatabase extends _$AppDatabase {
       );
     });
   }
+
+  /// 时间轴同步会重建行 ID。用与同步相同的包名 + 开始时间定位片段，
+  /// 防止在弹窗停留期间发生同步后写到已删除的行。
+  Future<List<int>> timelineRecordIds(
+      AppUsageRecord first, List<int> starts) async {
+    final rows = await (select(appUsageRecords)
+          ..where((r) =>
+              r.goalId.isNull() &
+              r.packageName.equals(first.packageName) &
+              r.startTime.isIn(starts)))
+        .get();
+    if (rows.length != starts.length ||
+        rows.map((r) => r.startTime).toSet().length != starts.length) {
+      throw StateError('时间段已变化');
+    }
+    return rows.map((r) => r.id).toList();
+  }
+
+  /// 改标、清除、自动标注规则和日统计在同一事务内提交。
+  /// 目标报告不使用时间轴自动标注规则。
+  Future<void> setSegmentLabel({
+    required AppUsageRecord first,
+    required List<int> recordIds,
+    required int? labelId,
+    List<int>? timelineStarts,
+    bool pin = false,
+  }) =>
+      transaction(() async {
+        final isTimeline = timelineStarts != null;
+        if (recordIds.isEmpty || isTimeline != (first.goalId == null)) {
+          throw ArgumentError('记录来源不一致');
+        }
+        final ids = isTimeline
+            ? await timelineRecordIds(first, timelineStarts)
+            : recordIds;
+        if (labelId == null) {
+          await (delete(recordLabelMappings)
+                ..where((t) => t.recordId.isIn(ids)))
+              .go();
+        } else {
+          await tagRecords(recordIds: ids, labelId: labelId);
+        }
+        if (isTimeline) {
+          if (pin && labelId != null) {
+            await pinLabel(first.packageName, labelId);
+          } else {
+            await unpinLabel(first.packageName);
+          }
+          await refreshDailyStat(first.date);
+        }
+      });
 
   Future<List<RecordLabelMapping>> getLabelsByRecord(int recordId) {
     return (select(recordLabelMappings)
@@ -974,7 +1057,12 @@ class AppDatabase extends _$AppDatabase {
             : records.fold(0, (s, r) => s + r.duration);
 
     if (records.isEmpty) {
-      return {'effective': 0, 'entertain': 0, 'total': goalTotalTime};
+      return {
+        'effective': 0,
+        'entertain': 0,
+        'total': goalTotalTime,
+        'labeled': 0
+      };
     }
 
     // 获取记录的标签
@@ -989,14 +1077,14 @@ class AppDatabase extends _$AppDatabase {
     int effectiveTime = 0;
     int entertainTime = 0;
     final labeledRecordIds = <int>{};
+    final byId = {for (final r in records) r.id: r};
 
     for (final row in mappings) {
       final label = row.readTable(userLabels);
       final mapping = row.readTable(recordLabelMappings);
       // 数据可能不一致（record 被删但 mapping 还在），跳过而不是抛异常
-      final record = records.where((r) => r.id == mapping.recordId).firstOrNull;
-      if (record == null) continue;
-      labeledRecordIds.add(mapping.recordId);
+      final record = byId[mapping.recordId];
+      if (record == null || !labeledRecordIds.add(mapping.recordId)) continue;
 
       if (label.isEffective) {
         effectiveTime += record.duration;
@@ -1006,6 +1094,7 @@ class AppDatabase extends _$AppDatabase {
     }
 
     return {
+      'labeled': labeledRecordIds.length,
       'effective': effectiveTime,
       'entertain': entertainTime,
       // total 用目标实际时长（含息屏），确保专注度分母正确
@@ -1101,156 +1190,56 @@ class AppDatabase extends _$AppDatabase {
   }
 
   // ===== 分心热力图 =====
-  /// 获取分心热力图数据（按时间段统计）
-  /// 返回格式：Map<String, int> - key 为时间段（如 "9-10", "10-11"），value 为分心时长（毫秒）
-  Future<Map<String, int>> getDistractionHeatmap({int days = 7}) async {
-    // 获取最近N天的所有已完成目标
+  Future<Map<String, int>> getDistractionHeatmap({int days = 7}) =>
+      _distractionBuckets(days, (t) => '${t.hour}-${t.hour + 1}');
+
+  Future<Map<int, int>> getDistractionByDayOfWeek({int weeks = 4}) =>
+      _distractionBuckets(weeks * 7, (t) => t.weekday);
+
+  /// 按本地自然日选取时间窗，只统计已结束目标中的休闲标签。
+  /// 先用联表过滤，再按小时边界切片，跨午夜的记录也能归入正确的星期。
+  Future<Map<K, int>> _distractionBuckets<K>(
+      int days, K Function(DateTime) keyOf) async {
+    if (days <= 0) return {};
     final now = DateTime.now();
-    final startDate = now.subtract(Duration(days: days));
-
-    final goals = await (select(this.goals)
-          ..where((g) => g.status.equals('completed'))
-          ..where((g) =>
-              g.endTime.isBiggerThanValue(startDate.millisecondsSinceEpoch))
-          ..orderBy([(g) => OrderingTerm.asc(g.endTime)]))
-        .get();
-
-    if (goals.isEmpty) return {};
-
-    // 获取所有相关记录
-    final goalIds = goals.map((g) => g.id).toList();
-    final records = await (select(appUsageRecords)
-          ..where((u) => u.goalId.isIn(goalIds)))
-        .get();
-
-    // 获取所有标签映射
-    final recordIds = records.map((r) => r.id).toList();
-    final mappings = await (select(recordLabelMappings).join([
+    final start = DateTime(now.year, now.month, now.day - days + 1)
+        .millisecondsSinceEpoch;
+    final end = now.millisecondsSinceEpoch;
+    final r = appUsageRecords;
+    final rows = await (select(r).join([
+      innerJoin(goals, goals.id.equalsExp(r.goalId), useColumns: false),
+      innerJoin(
+          recordLabelMappings, recordLabelMappings.recordId.equalsExp(r.id),
+          useColumns: false),
       innerJoin(
           userLabels, userLabels.id.equalsExp(recordLabelMappings.labelId)),
     ])
-          ..where(recordLabelMappings.recordId.isIn(recordIds)))
+          ..where(goals.status.equals('completed') &
+              r.endTime.isBiggerThanValue(start) &
+              r.startTime.isSmallerThanValue(end)))
         .get();
 
-    // 找出所有分心记录（娱乐类或非有效类）
-    final distractionRecords = <AppUsageRecord>[];
-    final effectiveLabels = <int>{};
-    final entertainLabels = <int>{};
-
-    for (final row in mappings) {
-      final label = row.readTable(userLabels);
-      if (label.isEffective) {
-        effectiveLabels.add(label.id);
-      } else if (label.isLeisure) {
-        entertainLabels.add(label.id);
+    final result = <K, int>{};
+    final counted = <int>{};
+    for (final row in rows) {
+      if (!row.readTable(userLabels).isLeisure) continue;
+      final record = row.readTable(r);
+      if (!counted.add(record.id) || record.duration <= 0) continue;
+      var cursor = record.startTime < start ? start : record.startTime;
+      final until = record.endTime.clamp(0, end);
+      final limit = (record.startTime + record.duration).clamp(0, until);
+      while (cursor < limit) {
+        final local = DateTime.fromMillisecondsSinceEpoch(cursor);
+        final elapsed =
+            ((local.minute * 60 + local.second) * 1000) + local.millisecond;
+        final next = (cursor + Duration.millisecondsPerHour - elapsed)
+            .clamp(cursor, limit);
+        final key = keyOf(local);
+        result[key] = (result[key] ?? 0) + next - cursor;
+        cursor = next;
       }
     }
-
-    for (final record in records) {
-      // 获取记录的标签
-      final recordMappings = mappings
-          .where((m) => m.readTable(recordLabelMappings).recordId == record.id);
-      final labelIds =
-          recordMappings.map((m) => m.readTable(userLabels).id).toSet();
-
-      // 未打标签的记录不算分心（与复盘页/分享卡口径一致）：
-      // 用户刚装好 App 还没标注时，热力图不该把所有使用都涂成「分心」。
-      // 同时有效+休闲双标签 → 自相矛盾，按分心处理。
-      final hasEffective = effectiveLabels.intersection(labelIds).isNotEmpty;
-      final hasLeisure = entertainLabels.intersection(labelIds).isNotEmpty;
-      if (hasLeisure || (hasEffective && hasLeisure)) {
-        distractionRecords.add(record);
-      }
-    }
-
-    // 按时间段统计（每小时一个时间段）
-    final heatmap = <String, int>{};
-
-    for (final record in distractionRecords) {
-      final startTime = DateTime.fromMillisecondsSinceEpoch(record.startTime);
-      final hour = startTime.hour;
-
-      // 创建时间段 key（如 "9-10" 表示 9:00-10:00）
-      final timeSlotKey = '$hour-${hour + 1}';
-
-      heatmap[timeSlotKey] = (heatmap[timeSlotKey] ?? 0) + record.duration;
-    }
-
-    return heatmap;
-  }
-
-  /// 获取按星期几统计的分心热力图数据
-  /// 返回格式：Map<int, int> - key 为星期几（1=周一，7=周日），value 为分心时长（毫秒）
-  Future<Map<int, int>> getDistractionByDayOfWeek({int weeks = 4}) async {
-    // 获取最近N周的所有已完成目标
-    final now = DateTime.now();
-    final startDate = now.subtract(Duration(days: weeks * 7));
-
-    final goals = await (select(this.goals)
-          ..where((g) => g.status.equals('completed'))
-          ..where((g) =>
-              g.endTime.isBiggerThanValue(startDate.millisecondsSinceEpoch))
-          ..orderBy([(g) => OrderingTerm.asc(g.endTime)]))
-        .get();
-
-    if (goals.isEmpty) return {};
-
-    // 获取所有相关记录
-    final goalIds = goals.map((g) => g.id).toList();
-    final records = await (select(appUsageRecords)
-          ..where((u) => u.goalId.isIn(goalIds)))
-        .get();
-
-    // 获取所有标签映射
-    final recordIds = records.map((r) => r.id).toList();
-    final mappings = await (select(recordLabelMappings).join([
-      innerJoin(
-          userLabels, userLabels.id.equalsExp(recordLabelMappings.labelId)),
-    ])
-          ..where(recordLabelMappings.recordId.isIn(recordIds)))
-        .get();
-
-    // 找出所有分心记录
-    final distractionRecords = <AppUsageRecord>[];
-    final effectiveLabels = <int>{};
-    final entertainLabels = <int>{};
-
-    for (final row in mappings) {
-      final label = row.readTable(userLabels);
-      if (label.isEffective) {
-        effectiveLabels.add(label.id);
-      } else if (label.isLeisure) {
-        entertainLabels.add(label.id);
-      }
-    }
-
-    for (final record in records) {
-      final recordMappings = mappings
-          .where((m) => m.readTable(recordLabelMappings).recordId == record.id);
-      final labelIds =
-          recordMappings.map((m) => m.readTable(userLabels).id).toSet();
-
-      // 未打标签的记录不算分心（与复盘页/分享卡口径一致）：
-      // 用户刚装好 App 还没标注时，热力图不该把所有使用都涂成「分心」。
-      // 同时有效+休闲双标签 → 自相矛盾，按分心处理。
-      final hasEffective = effectiveLabels.intersection(labelIds).isNotEmpty;
-      final hasLeisure = entertainLabels.intersection(labelIds).isNotEmpty;
-      if (hasLeisure || (hasEffective && hasLeisure)) {
-        distractionRecords.add(record);
-      }
-    }
-
-    // 按星期几统计
-    final heatmap = <int, int>{};
-
-    for (final record in distractionRecords) {
-      final startTime = DateTime.fromMillisecondsSinceEpoch(record.startTime);
-      final dayOfWeek = startTime.weekday; // 1=周一，7=周日
-
-      heatmap[dayOfWeek] = (heatmap[dayOfWeek] ?? 0) + record.duration;
-    }
-
-    return heatmap;
+    return result;
   }
 
   /// 获取目标统计趋势（按日期统计）
@@ -1261,8 +1250,8 @@ class AppDatabase extends _$AppDatabase {
   /// 同一个目标在两页会落在不同的日子）。
   Future<List<Map<String, dynamic>>> getGoalStatsTrend({int days = 30}) async {
     final now = DateTime.now();
-    final startDate = DateTime(now.year, now.month, now.day)
-        .subtract(Duration(days: days));
+    final startDate =
+        DateTime(now.year, now.month, now.day).subtract(Duration(days: days));
 
     final goals = await (select(this.goals)
           ..where((g) =>
@@ -1294,13 +1283,13 @@ class AppDatabase extends _$AppDatabase {
       // （时间确实发生了），但不进完成数。
       final userCompleted = goal.completed == true;
       trendMap[dateKey]!['completedCount'] =
-          (trendMap[dateKey]!['completedCount'] as int) + (userCompleted ? 1 : 0);
+          (trendMap[dateKey]!['completedCount'] as int) +
+              (userCompleted ? 1 : 0);
       trendMap[dateKey]!['totalDuration'] =
           (trendMap[dateKey]!['totalDuration'] as int) +
               (goal.actualDuration ?? 0);
       trendMap[dateKey]!['plannedDuration'] =
-          (trendMap[dateKey]!['plannedDuration'] as int) +
-              goal.plannedDuration;
+          (trendMap[dateKey]!['plannedDuration'] as int) + goal.plannedDuration;
     }
 
     // 计算完成率并转换为列表；endTime 排序由查询保证，这里再显式排一次，
@@ -1320,8 +1309,8 @@ class AppDatabase extends _$AppDatabase {
         'completionRate': completionRate,
       };
     }).toList()
-      ..sort((a, b) =>
-          (a['date'] as DateTime).compareTo(b['date'] as DateTime));
+      ..sort(
+          (a, b) => (a['date'] as DateTime).compareTo(b['date'] as DateTime));
 
     return trend;
   }
@@ -1522,8 +1511,7 @@ class AppDatabase extends _$AppDatabase {
         }
       }
     });
-    return recordIdsByLabel.values
-        .fold<int>(0, (sum, ids) => sum + ids.length);
+    return recordIdsByLabel.values.fold<int>(0, (sum, ids) => sum + ids.length);
   }
 
   // ===== 目标模板功能 =====
@@ -1576,33 +1564,26 @@ class AppDatabase extends _$AppDatabase {
   // ===== 标签管理辅助方法 =====
 
   /// 清除所有数据(保留预设标签)
-  Future<void> clearAllData() async {
-    // 删除所有记录-标签映射
-    await delete(recordLabelMappings).go();
+  Future<void> clearAllData() => transaction(() async {
+        await delete(pinnedLabels).go();
+        await delete(goalTemplates).go();
+        // 删除所有记录-标签映射
+        await delete(recordLabelMappings).go();
 
-    // 删除所有使用记录
-    await delete(appUsageRecords).go();
+        // 删除所有使用记录
+        await delete(appUsageRecords).go();
 
-    // 删除所有每日统计
-    await delete(dailyStats).go();
+        // 删除所有每日统计
+        await delete(dailyStats).go();
 
-    // 删除所有目标
-    await delete(goals).go();
+        // 删除所有目标
+        await delete(goals).go();
 
-    // 删除所有非预设标签
-    await (delete(userLabels)..where((t) => t.isPreset.equals(false))).go();
+        // 删除所有非预设标签
+        await (delete(userLabels)..where((t) => t.isPreset.equals(false))).go();
 
-    // ✅ 重置 SQLite autoincrement 序列（防止删除后新记录 id 与历史记录 id 碰撞，导致
-    //    新目标的 goalId 与旧活动记录的 goalId 相同，从而错误显示历史活动记录）
-    try {
-      await customStatement(
-        "DELETE FROM sqlite_sequence WHERE name IN "
-        "('goals', 'app_usage_records', 'record_label_mappings', 'daily_stats')",
-      );
-    } catch (_) {
-      // sqlite_sequence 只在表有 autoincrement 时存在，忽略异常
-    }
-  }
+        // 保留自增序列，避免在途的原生写入命中新目标。
+      });
 
   /// 添加标签
   Future<void> addLabel(UserLabelsCompanion label) async {
@@ -1627,6 +1608,9 @@ class AppDatabase extends _$AppDatabase {
 final databaseProvider = Provider<AppDatabase>((ref) {
   throw UnimplementedError('Override in main');
 });
+
+/// 清除本机数据期间暂时卸载聊天页，避免未完成的回复再次写入本地。
+final clearingDataProvider = StateProvider<bool>((ref) => false);
 
 /// 导出时使用的轻量标签信息（只保留分析需要的两个字段）
 class RecordLabelInfo {

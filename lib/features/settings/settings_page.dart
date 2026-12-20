@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -20,6 +21,10 @@ import '../stats/stats_page.dart';
 import '../timeline/timeline_page.dart';
 import '../goals/goal_tracking_page.dart';
 import 'data_export_page.dart';
+import 'account_page.dart';
+import '../../core/accounts/profile.dart';
+import '../../core/accounts/history_backup.dart';
+import '../../core/accounts/account_controller.dart';
 
 // 全局标签流 Provider
 final allLabelsProvider = StreamProvider<List<UserLabel>>((ref) {
@@ -41,20 +46,22 @@ class _SettingsPageState extends ConsumerState<SettingsPage>
   bool _accessibilityEnabled = false;
   bool _usageEnabled = false;
   bool _batteryOptimized = false;
-  bool _lastAllOk = false;
+  bool? _lastAllOk;
+  Timer? _permissionTimer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     // ✅ 冷启动/Tab 切换时延迟检测，避免系统未准备好时误报无权限
-    Future.delayed(const Duration(milliseconds: 1200), () {
+    _permissionTimer = Timer(const Duration(milliseconds: 1200), () {
       if (mounted) _refreshPermissionStatus();
     });
   }
 
   @override
   void dispose() {
+    _permissionTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -64,7 +71,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       // ✅ 延迟 800ms：MIUI/HyperOS 开启无障碍权限后系统需要一点时间更新状态
-      Future.delayed(const Duration(milliseconds: 1000), () {
+      _permissionTimer?.cancel();
+      _permissionTimer = Timer(const Duration(seconds: 1), () {
         if (mounted) _refreshPermissionStatus();
       });
     }
@@ -88,7 +96,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage>
       });
       // 同步只看「使用情况访问」。原来这里是 isEnabled && usageEnabled，
       // 无障碍没开就永远不触发同步——权限明明齐了、数据却一直不刷新。
-      if (usageEnabled && !_lastAllOk) {
+      if (usageEnabled && _lastAllOk == false) {
         requestUsageDataSyncAfterPermission(ref);
       }
       _lastAllOk = usageEnabled;
@@ -118,7 +126,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _SectionTitle(title: '数据同步'),
+                  const AccountTile(),
+                  const SizedBox(height: 12),
+                  _SectionTitle(title: '本机数据同步'),
                   Card(
                     child: ListTile(
                       leading: Container(
@@ -483,7 +493,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage>
                                 color: Colors.red, size: 20),
                           ),
                           title: const Text(
-                            '清除所有数据',
+                            '清除当前本机数据',
                             style: TextStyle(
                                 fontWeight: FontWeight.w600, color: Colors.red),
                           ),
@@ -598,12 +608,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage>
       builder: (dialogContext) => AlertDialog(
         title: const Text('生成演示数据'),
         content: Text(already
-            ? '演示数据已经生成过一次，重复注入会让趋势数字翻倍。\n\n如果要看新的效果，请先用「清除所有数据」再回来生成。'
+            ? '演示数据已经生成过一次，重复注入会让趋势数字翻倍。\n\n如果要看新的效果，请先用「清除当前本机数据」再回来生成。'
             : '将生成最近 7 天的示例目标（含专注记录与标签），'
                 '覆盖目标列表、报告、专注度分析、趋势统计和目标历史。\n\n'
                 '· 全天时间轴不受影响（那部分依赖真实权限数据）\n'
                 '· AI 复盘保持空白，方便现场演示真实生成链路\n'
-                '· 不想要了可用「清除所有数据」一键清掉'),
+                '· 不想要了可用「清除当前本机数据」一键清掉'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
@@ -622,8 +632,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage>
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text(
-                          '✅ 已生成 $count 天演示数据，去「目标」页看看吧'),
+                      content: Text('✅ 已生成 $count 天演示数据，去「目标」页看看吧'),
                     ),
                   );
                 }
@@ -668,60 +677,76 @@ class _SettingsPageState extends ConsumerState<SettingsPage>
     );
   }
 
-  void _showClearDataDialog(BuildContext context, WidgetRef ref) {
-    showDialog(
+  Future<void> _showClearDataDialog(BuildContext context, WidgetRef ref) async {
+    if (ref.read(clearingDataProvider)) return;
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('清除所有数据'),
-        content: const Text('这将删除所有使用记录、目标、统计数据，以及已保存的 AI 服务密钥、聊天记录与洞察缓存。\n预设标签将被保留。\n\n此操作不可恢复!'),
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('清除当前本机数据'),
+        content: const Text(
+            '将删除本机使用记录、目标、模板、自定义标签、自动标注规则、统计数据、已保存的 AI 密钥、聊天记录与洞察缓存。预设标签会保留。\n\n其他账号和云端备份不受影响，自动备份将关闭。此操作无法撤销。'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('取消'),
-          ),
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
           TextButton(
-            onPressed: () async {
-              final db = ref.read(databaseProvider);
-              await db.clearAllData();
-
-              // 隐私政策承诺「随时删除本机保存的全部记录」。原来只清了 4 张表，
-              // AI 服务密钥、聊天记录和洞察缓存都留在设备上（allowBackup 打开时
-              // 还会随云备份带走），这里一并清掉。
-              await LlmService.clearApiKey();
-              await ChatHistoryStore.clear();
-              final prefs = await SharedPreferences.getInstance();
-              for (final key in prefs.getKeys().toList()) {
-                if (key.startsWith('ai_insight_')) {
-                  await prefs.remove(key);
-                }
-              }
-
-              // ✅ 清除无障碍服务的活跃 goalId，防止 Service 继续用旧 goalId 写入记录
-              await AccessibilityService.setActiveGoal(null);
-
-              // 刷新所有相关 Provider，确保目标页、统计页、时间轴页都更新
-              // ✅ 注意：dailyAppStatsProvider 不 invalidate，
-              //    清除数据后它会自动 fallback 到系统 UsageStats API，继续显示今日应用分布
-              ref.invalidate(allLabelsProvider);
-              ref.invalidate(allGoalsProvider);
-              ref.invalidate(dailyRecordsProvider);
-              ref.invalidate(todayGoalStatsProvider);
-              ref.invalidate(goalTopAppsProvider);
-              ref.invalidate(completionRateTrendProvider);
-
-              if (context.mounted) {
-                Navigator.pop(context);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('✅ 所有数据已清除,预设标签已保留')),
-                );
-              }
-            },
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(
+                foregroundColor: Theme.of(ctx).colorScheme.error),
             child: const Text('清除'),
           ),
         ],
       ),
     );
+    if (!context.mounted || confirmed != true) return;
+    final db = ref.read(databaseProvider);
+    if (accounts.busy) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请等待备份操作结束')));
+      return;
+    }
+    final clearing = ref.read(clearingDataProvider.notifier);
+    clearing.state = true;
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+      await AccessibilityService.setActiveGoal(null);
+      if (accounts.session != null) await accounts.enableAutomatic(false);
+      await db.clearAllData();
+      await db.forgetUndo();
+      await LlmService.clearApiKey();
+      await ChatHistoryStore.clear();
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in prefs
+          .getKeys()
+          .where((k) => k.startsWith(Profile.key('ai_insight_')))
+          .toList()) {
+        await prefs.remove(key);
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('本机数据已清除，预设标签已保留')),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('部分数据未能清除，请重试')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        ref.invalidate(allLabelsProvider);
+        ref.invalidate(allGoalsProvider);
+        ref.invalidate(selectedFilterLabelProvider);
+        ref.invalidate(dailyRecordsProvider);
+        ref.invalidate(dailyAppUsageProvider);
+        ref.invalidate(todayGoalStatsProvider);
+        ref.invalidate(goalTopAppsProvider);
+        ref.invalidate(completionRateTrendProvider);
+        clearing.state = false;
+      }
+    }
   }
 
   void _showPrivacyPolicy(BuildContext context) {
@@ -738,7 +763,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage>
             '2. 您创建的目标：目标名称、计划时长、起止时间与备注。\n'
             '本应用不读取屏幕内容，不采集文字输入，不获取通讯录、位置或相册。\n\n'
             '二、数据存放在哪里\n'
-            '上述数据默认仅保存在您的设备本地（SQLite 数据库），不会上传至我们自建的服务器。\n\n'
+            '使用记录默认保存在本机，登录可选。注册及登录会向 mounlab.cn 发送用户名和登录验证信息。\n'
+            '主动备份或开启每日自动备份后，应用会将当前账号的目标、备注、复盘、应用名与包名、使用时间、标签、模板和统计在本机加密，通过 HTTPS 发送至腾讯云。云端仅保留最近一份备份，不含 AI 密钥及聊天记录。请妥善保管密码，忘记后无法解密。'
+            '退出不会删除记录。可在账号页注销并删除云端备份，其他设备上的本地副本需分别清除。\n\n'
             '三、AI 功能的数据传输\n'
             '当您主动使用「AI 复盘」「今日洞察」或「AI 助手」时，本应用会把对应的时间汇总和应用名称发送给大语言模型服务方以生成分析文本。'
             '目标复盘包含目标名称、总时长、有效时长、息屏时长及耗时较长的应用名称；日常分析和对话包含每日使用时长、目标完成情况及应用名称。\n'
@@ -750,8 +777,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage>
             '2. 无障碍服务：仅监听应用窗口切换事件，用于目标期间的分心记录，不读取屏幕内容。\n'
             '两项权限均可在系统设置中随时关闭，关闭后相关功能停止记录，已存数据不受影响。\n\n'
             '五、共享与删除\n'
-            '除上述 AI 功能的数据传输外，我们不会将您的数据提供给广告商，也不用于广告投放。\n'
-            '您可以在「设置 → 清除所有数据」中随时删除本机保存的全部记录。\n\n'
+            '除上述账号、备份及 AI 功能的数据传输外，我们不会将您的数据提供给广告商，也不用于广告投放。\n'
+            '您可以在「设置 → 清除当前本机数据」中随时删除当前模式的本机记录。\n\n'
             '六、联系我们\n'
             '如对本政策有疑问，可通过项目仓库提交 issue 与我们联系。',
           ),
@@ -911,7 +938,7 @@ class _LabelManagerPageState extends ConsumerState<_LabelManagerPage> {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('删除标签'),
-        content: Text('确定要删除标签"${label.name}"吗?\n\n此操作不会影响已使用该标签的记录。'),
+        content: Text('确定要删除标签"${label.name}"吗?\n\n历史记录会保留，相关标注和自动标注规则将被移除。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -926,9 +953,11 @@ class _LabelManagerPageState extends ConsumerState<_LabelManagerPage> {
       ),
     );
 
-    if (confirmed == true) {
+    if (confirmed == true && mounted) {
       final db = ref.read(databaseProvider);
       await db.deleteLabel(label.id);
+      if (!mounted) return;
+      ref.invalidate(dailyRecordsProvider);
       ref.invalidate(allLabelsProvider);
     }
   }
@@ -1624,8 +1653,8 @@ class _StoragePathTileState extends State<_StoragePathTile> {
               ? '所有记录都保存在应用私有目录中，其他应用无法读取。\n\n'
                   '该目录随应用卸载一并删除，无法被外部直接访问。'
               : '所有记录都保存在：\n$_path\n\n'
-                  '这是应用私有目录，其他应用无法读取；随应用卸载一并删除。\n'
-                  '如需备份，请使用「数据导出」。',
+                  '这是应用私有目录，随应用卸载一并删除。\n'
+                  '如需换机恢复，请在「账号与云备份」中主动备份。',
           style: const TextStyle(height: 1.6, fontSize: 13),
         ),
         actions: [

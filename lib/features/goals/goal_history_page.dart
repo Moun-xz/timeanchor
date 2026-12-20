@@ -13,6 +13,7 @@ import '../../core/utils/time_formatter.dart';
 class _GoalSession {
   final Goal goal;
   final int index; // 第几次（1起）
+  final bool hasLabels;
   final double focusRate; // 专注率 0~1
   final int totalMs; // 实际时长 ms
   final int effectiveMs; // 有效时长 ms
@@ -21,6 +22,7 @@ class _GoalSession {
     required this.goal,
     required this.index,
     required this.focusRate,
+    required this.hasLabels,
     required this.totalMs,
     required this.effectiveMs,
   });
@@ -47,6 +49,7 @@ final _goalHistoryProvider =
       goal: g,
       index: i + 1,
       focusRate: rate,
+      hasLabels: (stats['labeled'] ?? 0) > 0 && total > 0,
       totalMs: total,
       effectiveMs: effective,
     ));
@@ -118,7 +121,9 @@ class _SingleSessionHint extends StatelessWidget {
             const SizedBox(height: 24),
             _StatBadge(
               label: '本次专注率',
-              value: '${(session.focusRate * 100).round()}%',
+              value: session.hasLabels
+                  ? '${(session.focusRate * 100).round()}%'
+                  : '未标注',
             ),
           ],
         ),
@@ -144,14 +149,15 @@ class _HistoryContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final best = sessions.reduce((a, b) => a.focusRate > b.focusRate ? a : b);
+    final measured = sessions.where((s) => s.hasLabels).toList();
+    final best = measured.isEmpty
+        ? null
+        : measured.reduce((a, b) => a.focusRate > b.focusRate ? a : b);
     final latest = sessions.last;
-    final trend = sessions.length >= 2
-        ? latest.focusRate - sessions[sessions.length - 2].focusRate
-        : 0.0;
-
-    // 专注率折线图数据
-    final spots = sessions
+    final previous = sessions[sessions.length - 2];
+    final comparable = latest.hasLabels && previous.hasLabels;
+    final trend = latest.focusRate - previous.focusRate;
+    final spots = measured
         .map((s) => FlSpot(s.index.toDouble(), s.focusRate * 100))
         .toList();
 
@@ -175,7 +181,8 @@ class _HistoryContent extends StatelessWidget {
               Expanded(
                 child: _StatCard(
                   label: '最高专注率',
-                  value: '${(best.focusRate * 100).round()}%',
+                  value:
+                      best == null ? '—' : '${(best.focusRate * 100).round()}%',
                   icon: Icons.emoji_events_outlined,
                   color: AppTheme.warningColor,
                 ),
@@ -190,18 +197,18 @@ class _HistoryContent extends StatelessWidget {
                   // （40% → 50% 是 +10 个百分点，不是 +10%）。
                   // 单位放在标签里，数值位置只留数字，卡片宽度才够。
                   label: '较上次·百分点',
-                  value: sessions.length < 2
+                  value: !comparable
                       ? '—'
                       : trend == 0
                           ? '持平'
                           : '${trend > 0 ? '+' : ''}'
                               '${(trend * 100).round()}',
-                  icon: sessions.length < 2 || trend == 0
+                  icon: !comparable || trend == 0
                       ? Icons.trending_flat
                       : trend > 0
                           ? Icons.trending_up
                           : Icons.trending_down,
-                  color: sessions.length < 2 || trend == 0
+                  color: !comparable || trend == 0
                       ? theme.colorScheme.onSurface.withValues(alpha: 0.45)
                       : trend > 0
                           ? AppTheme.successColor
@@ -216,10 +223,13 @@ class _HistoryContent extends StatelessWidget {
           // ── 专注率趋势折线图 ──
           Text('专注率趋势', style: theme.textTheme.titleMedium),
           const SizedBox(height: 12),
-          SizedBox(
-            height: 220,
-            child: _FocusRateChart(sessions: sessions, spots: spots),
-          ),
+          if (measured.length < sessions.length)
+            const Text('未标注的目标不参与专注率比较。可在目标报告中补充标签。'),
+          if (spots.isNotEmpty)
+            SizedBox(
+              height: 220,
+              child: _FocusRateChart(sessions: sessions, spots: spots),
+            ),
 
           const SizedBox(height: 24),
 
@@ -240,14 +250,14 @@ class _HistoryContent extends StatelessWidget {
                 session: s,
                 fmtDuration: _fmtDuration,
                 fmtDate: _fmtDate,
-                isBest: s.index == best.index,
+                isBest: s.index == best?.index,
               )),
 
           const SizedBox(height: 24),
 
           // ── Insight 总结 ──
-          if (sessions.length >= 2)
-            _InsightCard(sessions: sessions, best: best),
+          if (best != null && measured.length >= 2)
+            _InsightCard(sessions: measured, best: best),
 
           const SizedBox(height: 32),
         ],
@@ -301,7 +311,7 @@ class _InsightCard extends StatelessWidget {
     sb.write(' ');
 
     // 句2：最佳次数
-    if (bestIndex == n) {
+    if (bestIndex == latest.index) {
       sb.write('最近一次就是你的最佳表现，势头很好！');
     } else if (bestIndex == 1) {
       sb.write('第1次就达到了最高专注率（${(best.focusRate * 100).round()}%），'
@@ -741,15 +751,17 @@ class _SessionTile extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                '${(rate * 100).round()}%',
+                session.hasLabels ? '${(rate * 100).round()}%' : '—',
                 style: TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.bold,
-                  color: rateColor,
+                  color: session.hasLabels
+                      ? rateColor
+                      : theme.colorScheme.onSurfaceVariant,
                 ),
               ),
               Text(
-                '专注率',
+                session.hasLabels ? '专注率' : '未标注',
                 style: TextStyle(
                   fontSize: 10,
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.45),

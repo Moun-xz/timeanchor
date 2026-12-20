@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../accounts/profile.dart';
 
 /// AI 服务调用失败。
 ///
@@ -57,9 +58,9 @@ class ChatTurn {
 class LlmService {
   LlmService._();
 
-  static const String _apiKeyPrefKey = 'bailian_api_key';
-  static const String _proxyUrlPrefKey = 'llm_proxy_url';
-  static const String _providerPrefKey = 'llm_provider';
+  static String get _apiKeyPrefKey => Profile.key('bailian_api_key');
+  static String get _proxyUrlPrefKey => Profile.key('llm_proxy_url');
+  static String get _providerPrefKey => Profile.key('llm_provider');
 
   /// 直连百炼（OpenAI 兼容模式）
   static const String _bailianUrl =

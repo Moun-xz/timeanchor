@@ -28,18 +28,23 @@ class _GoalTrackingPageState extends ConsumerState<GoalTrackingPage>
   // 注意：从后台回来不重置，因为用户已知情（去设置也是自愿的）
   // 只在 App 冷启动时检测并弹一次；如果用户已开启权限则检测到 true 不会弹
   static bool _dialogShown = false;
+  Timer? _permissionCheck;
+  Timer? _startupRetry;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     // 启动时检测：500ms 后第一次，3s 后补充一次（等服务初始化完成）
-    Future.delayed(const Duration(milliseconds: 500), _checkPermission);
-    Future.delayed(const Duration(seconds: 3), _checkPermission);
+    _permissionCheck =
+        Timer(const Duration(milliseconds: 500), _checkPermission);
+    _startupRetry = Timer(const Duration(seconds: 3), _checkPermission);
   }
 
   @override
   void dispose() {
+    _permissionCheck?.cancel();
+    _startupRetry?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -51,7 +56,9 @@ class _GoalTrackingPageState extends ConsumerState<GoalTrackingPage>
     if (state == AppLifecycleState.resumed) {
       // 不重置 _dialogShown，防止无限弹窗
       // 只做一次检测：如果权限开了就什么都不做，如果没开且还没弹过才弹
-      Future.delayed(const Duration(milliseconds: 500), _checkPermission);
+      _permissionCheck?.cancel();
+      _permissionCheck =
+          Timer(const Duration(milliseconds: 500), _checkPermission);
     }
   }
 
@@ -70,7 +77,10 @@ class _GoalTrackingPageState extends ConsumerState<GoalTrackingPage>
     } catch (_) {
       ok = false;
     }
-    if (!mounted || ok) return; // 已开启，什么都不做
+    if (!mounted ||
+        ok ||
+        _dialogShown ||
+        ModalRoute.of(context)?.isCurrent != true) return; // 已开启，什么都不做
     _dialogShown = true;
     _showUsageStatsPrompt(context);
   }
@@ -329,7 +339,11 @@ class _GoalTrackingPageState extends ConsumerState<GoalTrackingPage>
       itemCount: goals.length,
       itemBuilder: (context, index) {
         final goal = goals[index];
-        return _GoalCard(goal: goal);
+        return _GoalCard(
+          key: ValueKey(goal.id),
+          goal: goal,
+          onRepeat: () => _showCreateGoalDialog(context, ref, previous: goal),
+        );
       },
     );
   }
@@ -358,233 +372,277 @@ class _GoalTrackingPageState extends ConsumerState<GoalTrackingPage>
     return result ?? false;
   }
 
-  void _showCreateGoalDialog(BuildContext context, WidgetRef ref) {
-    final titleController = TextEditingController();
-    final durationController = TextEditingController(text: '30');
-    bool isCountdownMode = true; // 默认倒计时模式
+  void _showCreateGoalDialog(BuildContext context, WidgetRef ref,
+      {Goal? previous}) {
+    final titleController = TextEditingController(text: previous?.title);
+    final minutes = previous?.plannedDuration ?? 30;
+    final durationController =
+        TextEditingController(text: minutes > 0 ? '$minutes' : '30');
+    bool isCountdownMode = minutes > 0;
     String? errorMsg;
     bool submitting = false;
 
-    showDialog(
+    final route = DialogRoute<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) {
           final theme = Theme.of(dialogContext);
-          return AlertDialog(
-            title: const Text('创建目标'),
-            // 键盘弹起 + 两个输入框 + 分段按钮，小屏会顶破内容区
-            scrollable: true,
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: titleController,
-                  decoration: const InputDecoration(
-                    labelText: '目标标题',
-                    hintText: '例如：写代码2小时',
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // 模式切换
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(
-                      value: true,
-                      label: Text('倒计时'),
-                      icon: Icon(Icons.timer_outlined),
-                    ),
-                    ButtonSegment(
-                      value: false,
-                      label: Text('自由计时'),
-                      icon: Icon(Icons.all_inclusive),
-                    ),
-                  ],
-                  selected: {isCountdownMode},
-                  onSelectionChanged: (Set<bool> selected) {
-                    setDialogState(() {
-                      isCountdownMode = selected.first;
-                    });
-                  },
-                ),
-                const SizedBox(height: 16),
-
-                // 根据模式显示不同的输入框
-                if (isCountdownMode)
-                  TextField(
-                    controller: durationController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: '预计时长（分钟）',
-                      suffixText: '分钟',
-                      helperText: '设定固定时长，到时自动提醒',
-                    ),
-                  )
-                else
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '自由计时模式',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.primary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '没有固定时长，手动开始/结束',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurface
-                              .withValues(alpha: 0.6),
-                        ),
-                      ),
-                    ],
-                  ),
-                // 校验失败就地提示，不再用 SnackBar（会被弹窗遮住）
-                if (errorMsg != null) ...[
-                  const SizedBox(height: 12),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.error_outline,
-                        size: 15,
-                        color: theme.colorScheme.error,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          errorMsg!,
-                          style: theme.textTheme.bodySmall
-                              ?.copyWith(color: theme.colorScheme.error),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: submitting
-                    ? null
-                    : () {
-                        Navigator.pop(dialogContext);
+          return PopScope(
+              canPop: !submitting,
+              child: AlertDialog(
+                title: Text(previous == null ? '创建目标' : '再次开始'),
+                // 键盘弹起 + 两个输入框 + 分段按钮，小屏会顶破内容区
+                scrollable: true,
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: titleController,
+                      textInputAction: TextInputAction.next,
+                      onChanged: (_) {
+                        if (errorMsg != null)
+                          setDialogState(() => errorMsg = null);
                       },
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                // 提交中禁用，避免连点建出两个同名目标
-                onPressed: submitting
-                    ? null
-                    : () async {
-                        final title = titleController.text.trim();
-                        if (title.isEmpty) {
-                          setDialogState(() => errorMsg = '请输入目标标题');
-                          return;
-                        }
+                      decoration: const InputDecoration(
+                        labelText: '目标标题',
+                        hintText: '例如：写代码2小时',
+                      ),
+                    ),
+                    const SizedBox(height: 16),
 
-                        int? plannedDuration;
-                        if (isCountdownMode) {
-                          final parsed =
-                              int.tryParse(durationController.text.trim());
-                          if (parsed == null) {
-                            setDialogState(() => errorMsg = '预计时长请填数字');
-                            return;
-                          }
-                          // 原来是 int.tryParse(...) ?? 30，输错静默变成 30；
-                          // 填 0 或负数又会让下游把「倒计时」误判成「自由计时」
-                          if (parsed < 1 || parsed > 480) {
-                            setDialogState(() => errorMsg = '预计时长请填 1–480 分钟');
-                            return;
-                          }
-                          plannedDuration = parsed;
-                        }
-
+                    // 模式切换
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(
+                          value: true,
+                          label: Text('倒计时'),
+                          icon: Icon(Icons.timer_outlined),
+                        ),
+                        ButtonSegment(
+                          value: false,
+                          label: Text('自由计时'),
+                          icon: Icon(Icons.all_inclusive),
+                        ),
+                      ],
+                      selected: {isCountdownMode},
+                      onSelectionChanged: (Set<bool> selected) {
                         setDialogState(() {
                           errorMsg = null;
-                          submitting = true;
+                          isCountdownMode = selected.first;
                         });
+                      },
+                    ),
+                    const SizedBox(height: 16),
 
-                        final db = ref.read(databaseProvider);
-                        try {
-                          final active = await db.getActiveGoal();
-                          if (active != null) {
-                            final replace = await _confirmReplaceActive(
-                              dialogContext,
-                              active,
-                            );
-                            if (!replace) {
-                              if (dialogContext.mounted) {
-                                setDialogState(() => submitting = false);
-                              }
+                    // 根据模式显示不同的输入框
+                    if (isCountdownMode) ...[
+                      TextField(
+                        controller: durationController,
+                        onChanged: (_) => setDialogState(() => errorMsg = null),
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: '预计时长（分钟）',
+                          suffixText: '分钟',
+                          helperText: '设定固定时长，到时自动提醒',
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          for (final minutes in [15, 25, 45, 60])
+                            ChoiceChip(
+                              label: Text('$minutes 分钟',
+                                  style: theme.textTheme.labelLarge),
+                              showCheckmark: false,
+                              selected: durationController.text == '$minutes',
+                              onSelected: submitting
+                                  ? null
+                                  : (_) {
+                                      FocusScope.of(dialogContext).unfocus();
+                                      setDialogState(() {
+                                        durationController.text = '$minutes';
+                                        errorMsg = null;
+                                      });
+                                    },
+                            ),
+                        ],
+                      ),
+                    ] else
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '自由计时模式',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '没有固定时长，手动开始/结束',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurface
+                                  .withValues(alpha: 0.6),
+                            ),
+                          ),
+                        ],
+                      ),
+                    // 校验失败就地提示，不再用 SnackBar（会被弹窗遮住）
+                    if (errorMsg != null) ...[
+                      const SizedBox(height: 12),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.error_outline,
+                            size: 15,
+                            color: theme.colorScheme.error,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              errorMsg!,
+                              style: theme.textTheme.bodySmall
+                                  ?.copyWith(color: theme.colorScheme.error),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: submitting
+                        ? null
+                        : () {
+                            Navigator.pop(dialogContext);
+                          },
+                    child: Text('取消', style: theme.textTheme.labelLarge),
+                  ),
+                  FilledButton(
+                    // 提交中禁用，避免连点建出两个同名目标
+                    onPressed: submitting
+                        ? null
+                        : () async {
+                            final title = titleController.text.trim();
+                            if (title.isEmpty) {
+                              setDialogState(() => errorMsg = '请输入目标标题');
                               return;
                             }
-                            // 用 cancelGoal 而不是 completeGoal(completed: false)：
-                            // 被替换的目标是「被中止」，不是「跑完了但没完成」。
-                            // completeGoal 会写 status='completed'，趋势统计把它
-                            // 计入「完成 N 个」，完成率凭空多出水分；cancelled
-                            // 状态由卡片渲染层正常显示，且不进任何完成口径。
-                            await db.cancelGoal(active.id);
-                            // 先解除服务对旧目标的指向，再创建新目标：
-                            // 若 createGoal 失败，服务不会继续往已结束的
-                            // 旧目标里写记录（否则报告会出现 endTime 之后的
-                            // 记录，「息屏/其他」被算成负数）。
-                            await AccessibilityService.setActiveGoal(null);
-                          }
 
-                          final goalId = await db.createGoal(
-                            title: title,
-                            plannedDuration: plannedDuration,
-                          );
+                            int? plannedDuration;
+                            if (isCountdownMode) {
+                              final parsed =
+                                  int.tryParse(durationController.text.trim());
+                              if (parsed == null) {
+                                setDialogState(() => errorMsg = '预计时长请填数字');
+                                return;
+                              }
+                              // 原来是 int.tryParse(...) ?? 30，输错静默变成 30；
+                              // 填 0 或负数又会让下游把「倒计时」误判成「自由计时」
+                              if (parsed < 1 || parsed > 480) {
+                                setDialogState(
+                                    () => errorMsg = '预计时长请填 1–480 分钟');
+                                return;
+                              }
+                              plannedDuration = parsed;
+                            }
 
-                          // 设置活跃的 goalId，开始监听 App 切换；
-                          // 同时把目标信息带给前台服务，常驻通知上显示倒计时
-                          await AccessibilityService.setActiveGoal(
-                            goalId,
-                            goalTitle: title,
-                            plannedMinutes: plannedDuration,
-                            startedTs: DateTime.now().millisecondsSinceEpoch,
-                          );
-
-                          // 列表和今日统计都要刷新，否则统计页「今日目标数」不动
-                          ref.invalidate(allGoalsProvider);
-                          ref.invalidate(todayGoalStatsProvider);
-
-                          if (dialogContext.mounted)
-                            Navigator.pop(dialogContext);
-                        } catch (e) {
-                          // 原来没有 try/catch：写库失败时对话框直接关掉、列表没变化，
-                          // 用户完全不知道发生了什么
-                          if (dialogContext.mounted) {
                             setDialogState(() {
-                              submitting = false;
-                              errorMsg = '创建失败：$e';
+                              errorMsg = null;
+                              submitting = true;
                             });
-                          }
-                        }
-                      },
-                child: submitting
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('开始'),
-              ),
-            ],
-          );
+
+                            final db = ref.read(databaseProvider);
+                            try {
+                              final active = await db.getActiveGoal();
+                              if (active != null) {
+                                final replace = await _confirmReplaceActive(
+                                  dialogContext,
+                                  active,
+                                );
+                                if (!replace) {
+                                  if (dialogContext.mounted) {
+                                    setDialogState(() => submitting = false);
+                                  }
+                                  return;
+                                }
+                                // 用 cancelGoal 而不是 completeGoal(completed: false)：
+                                // 被替换的目标是「被中止」，不是「跑完了但没完成」。
+                                // completeGoal 会写 status='completed'，趋势统计把它
+                                // 计入「完成 N 个」，完成率凭空多出水分；cancelled
+                                // 状态由卡片渲染层正常显示，且不进任何完成口径。
+                                await db.cancelGoal(active.id);
+                                // 先解除服务对旧目标的指向，再创建新目标：
+                                // 若 createGoal 失败，服务不会继续往已结束的
+                                // 旧目标里写记录（否则报告会出现 endTime 之后的
+                                // 记录，「息屏/其他」被算成负数）。
+                                await AccessibilityService.setActiveGoal(null);
+                              }
+
+                              final goalId = await db.createGoal(
+                                title: title,
+                                plannedDuration: plannedDuration,
+                              );
+
+                              // 设置活跃的 goalId，开始监听 App 切换；
+                              // 同时把目标信息带给前台服务，常驻通知上显示倒计时
+                              await AccessibilityService.setActiveGoal(
+                                goalId,
+                                goalTitle: title,
+                                plannedMinutes: plannedDuration,
+                                startedTs:
+                                    DateTime.now().millisecondsSinceEpoch,
+                              );
+
+                              // 列表和今日统计都要刷新，否则统计页「今日目标数」不动
+                              ref.invalidate(allGoalsProvider);
+                              ref.invalidate(todayGoalStatsProvider);
+
+                              if (dialogContext.mounted)
+                                Navigator.pop(dialogContext);
+                            } catch (e) {
+                              // 原来没有 try/catch：写库失败时对话框直接关掉、列表没变化，
+                              // 用户完全不知道发生了什么
+                              if (dialogContext.mounted) {
+                                setDialogState(() {
+                                  submitting = false;
+                                  errorMsg = '创建失败：$e';
+                                });
+                              }
+                            }
+                          },
+                    child: submitting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Text('开始',
+                            style: theme.textTheme.labelLarge
+                                ?.copyWith(color: theme.colorScheme.onPrimary)),
+                  ),
+                ],
+              ));
         },
       ),
     );
+    Navigator.of(context, rootNavigator: true).push(route);
+    route.completed.whenComplete(() {
+      titleController.dispose();
+      durationController.dispose();
+    });
   }
 }
 
 /// 目标卡片
 class _GoalCard extends ConsumerStatefulWidget {
   final Goal goal;
-  const _GoalCard({required this.goal});
+  final VoidCallback onRepeat;
+  const _GoalCard({super.key, required this.goal, required this.onRepeat});
 
   @override
   ConsumerState<_GoalCard> createState() => _GoalCardState();
@@ -684,11 +742,11 @@ class _GoalCardState extends ConsumerState<_GoalCard> {
           (widget.goal.actualDuration! / widget.goal.plannedDuration)
               .clamp(0, 1);
       if (completionRate >= 1) {
-        progressColor = AppTheme.successColor;
+        progressColor = AppTheme.successInk(theme.brightness);
       } else if (completionRate >= 0.8) {
         progressColor = AppTheme.primaryColor;
       } else {
-        progressColor = AppTheme.warningColor;
+        progressColor = AppTheme.warningInk(theme.brightness);
       }
     } else {
       progressColor = theme.colorScheme.primary;
@@ -743,6 +801,12 @@ class _GoalCardState extends ConsumerState<_GoalCard> {
                         await _endGoal(context, ref, widget.goal);
                       },
                       tooltip: '结束目标',
+                    )
+                  else
+                    IconButton.filledTonal(
+                      onPressed: widget.onRepeat,
+                      icon: const Icon(Icons.replay_rounded, size: 21),
+                      tooltip: '再次开始',
                     ),
                 ],
               ),
@@ -852,7 +916,7 @@ class _GoalCardState extends ConsumerState<_GoalCard> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '完成率：${(completionRate * 100).toStringAsFixed(0)}%',
+                      '计划时长完成率：${(completionRate * 100).toStringAsFixed(0)}%',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: progressColor,
                         fontWeight: FontWeight.w600,
@@ -1071,20 +1135,34 @@ class _GoalCardState extends ConsumerState<_GoalCard> {
       ),
     );
 
-    if (completed == null) return; // 用户取消
+    if (completed == null || !context.mounted) return; // 用户取消
 
     final db = ref.read(databaseProvider);
     await db.completeGoal(goal.id, completed: completed);
     await AccessibilityService.setActiveGoal(null);
+    if (!context.mounted) return;
     ref.invalidate(allGoalsProvider);
     // ✅ 同步刷新统计页的目标统计数据（目标数、完成数、Top Apps）
     ref.invalidate(todayGoalStatsProvider);
     ref.invalidate(goalTopAppsProvider);
+    ref.invalidate(completionRateTrendProvider);
 
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(completed ? '✅ 目标完成！可在报告页为每条活动打标签' : '目标已结束'),
+          content: Text(completed ? '目标已完成' : '目标已结束'),
+          action: SnackBarAction(
+            label: '查看报告',
+            onPressed: () async {
+              final latest = await db.getGoalById(goal.id);
+              if (context.mounted && latest != null) {
+                Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => GoalReportPage(goal: latest)));
+              }
+            },
+          ),
           duration: const Duration(seconds: 3),
         ),
       );
@@ -1106,7 +1184,8 @@ List<AppUsageRecord> _mergeRecords(List<AppUsageRecord> records,
     if (cur.packageName == next.packageName &&
         (next.startTime - cur.endTime) <= gapMs) {
       final newEnd = next.endTime > cur.endTime ? next.endTime : cur.endTime;
-      cur = cur.copyWith(endTime: newEnd, duration: newEnd - cur.startTime);
+      cur =
+          cur.copyWith(endTime: newEnd, duration: cur.duration + next.duration);
     } else {
       merged.add(cur);
       cur = next;

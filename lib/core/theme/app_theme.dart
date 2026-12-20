@@ -223,11 +223,13 @@ class AppTheme {
         backgroundColor: const Color(0xFFF1F3FC),
         selectedColor: primaryColor.withValues(alpha: 0.12),
         labelStyle: const TextStyle(
+          fontFamilyFallback: _fontFallback,
           color: textSecondary,
           fontSize: 13,
           fontWeight: FontWeight.w600,
         ),
-        secondaryLabelStyle: const TextStyle(color: textPrimary),
+        secondaryLabelStyle: const TextStyle(
+            fontFamilyFallback: _fontFallback, color: textPrimary),
         side: const BorderSide(color: borderColor),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
@@ -243,11 +245,13 @@ class AppTheme {
           borderRadius: BorderRadius.circular(radiusLg),
         ),
         titleTextStyle: const TextStyle(
+          fontFamilyFallback: _fontFallback,
           color: textPrimary,
           fontSize: 18,
           fontWeight: FontWeight.w700,
         ),
         contentTextStyle: const TextStyle(
+          fontFamilyFallback: _fontFallback,
           color: textSecondary,
           fontSize: 14,
           height: 1.6,
@@ -261,6 +265,7 @@ class AppTheme {
           borderRadius: BorderRadius.circular(radiusSm),
         ),
         contentTextStyle: const TextStyle(
+          fontFamilyFallback: _fontFallback,
           fontSize: 14,
           height: 1.4,
           color: Colors.white,
@@ -268,6 +273,8 @@ class AppTheme {
       ),
       bottomSheetTheme: const BottomSheetThemeData(
         backgroundColor: surfaceColor,
+        modalBackgroundColor: surfaceColor,
+        clipBehavior: Clip.antiAlias,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         // 顶部大圆角：底部弹窗不再是一块生硬的直角板
@@ -302,6 +309,9 @@ class AppTheme {
       onSecondary: const Color(0xFF07102E),
       tertiary: successColor,
       surface: darkSurface,
+      surfaceContainer: const Color(0xFF141E46),
+      surfaceContainerHigh: darkSurfaceHigh,
+      surfaceContainerHighest: const Color(0xFF253468),
       onSurface: textOnDark,
       onSurfaceVariant: textOnDarkSecondary,
       error: errorColor,
@@ -403,11 +413,13 @@ class AppTheme {
         selectedColor: primaryColor.withValues(alpha: 0.28),
         disabledColor: Colors.white.withValues(alpha: 0.03),
         labelStyle: const TextStyle(
+          fontFamilyFallback: _fontFallback,
           color: textOnDarkSecondary,
           fontSize: 13,
           fontWeight: FontWeight.w600,
         ),
-        secondaryLabelStyle: const TextStyle(color: textOnDark),
+        secondaryLabelStyle: const TextStyle(
+            fontFamilyFallback: _fontFallback, color: textOnDark),
         side: const BorderSide(color: darkBorder),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
@@ -424,11 +436,13 @@ class AppTheme {
           borderRadius: BorderRadius.circular(radiusLg),
         ),
         titleTextStyle: const TextStyle(
+          fontFamilyFallback: _fontFallback,
           color: textOnDark,
           fontSize: 18,
           fontWeight: FontWeight.w700,
         ),
         contentTextStyle: const TextStyle(
+          fontFamilyFallback: _fontFallback,
           color: textOnDarkSecondary,
           fontSize: 14,
           height: 1.6,
@@ -442,6 +456,7 @@ class AppTheme {
           borderRadius: BorderRadius.circular(radiusSm),
         ),
         contentTextStyle: const TextStyle(
+          fontFamilyFallback: _fontFallback,
           fontSize: 14,
           height: 1.4,
           color: textOnDark,
@@ -449,6 +464,8 @@ class AppTheme {
       ),
       bottomSheetTheme: const BottomSheetThemeData(
         backgroundColor: Color(0xFF141E46),
+        modalBackgroundColor: Color(0xFF141E46),
+        clipBehavior: Clip.antiAlias,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(

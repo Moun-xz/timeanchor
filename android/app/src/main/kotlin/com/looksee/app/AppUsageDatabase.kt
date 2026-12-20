@@ -50,7 +50,10 @@ class AppUsageDatabase(private val context: Context) {
             if (!appFlutterDir.exists()) {
                 appFlutterDir.mkdirs()
             }
-            return File(appFlutterDir, "looksee_db.sqlite")
+            val id = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                .getString("flutter.timeanchor_profile", "").orEmpty()
+            val suffix = if (id.matches(Regex("[a-f0-9]{64}"))) "_$id" else ""
+            return File(appFlutterDir, "looksee_db$suffix.sqlite")
         }
     }
 
@@ -62,8 +65,12 @@ class AppUsageDatabase(private val context: Context) {
      */
     @Synchronized
     private fun db(): SQLiteDatabase {
-        database?.let { if (it.isOpen) return it }
         val file = getDatabaseFile(context)
+        database?.let {
+            if (it.isOpen && it.path == file.absolutePath) return it
+            it.close()
+            database = null
+        }
         Log.d(TAG, "Opening database: ${file.absolutePath}")
         val opened = SQLiteDatabase.openDatabase(
             file.absolutePath,

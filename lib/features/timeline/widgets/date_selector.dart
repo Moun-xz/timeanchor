@@ -63,7 +63,8 @@ class _DateSelectorState extends State<DateSelector> {
 
     return SizedBox(
       // 72 → 64：把省下来的高度让给下面的时间轴
-      height: 64,
+      height:
+          MediaQuery.textScalerOf(context).scale(43).clamp(54.0, 110.0) + 10,
       child: ListView.builder(
         controller: _scrollController,
         scrollDirection: Axis.horizontal,
@@ -169,7 +170,26 @@ class _DateSelectorState extends State<DateSelector> {
       firstDate: DateTime(2020),
       lastDate: DateTime.now(),
     );
-    if (picked != null) widget.onDateChanged(picked);
+    if (!mounted || picked == null) return;
+    widget.onDateChanged(picked);
+    // 月历可以选中屏幕外的日期，横条要跟随滚到对应的日子。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final now = DateTime.now();
+      final daysAgo = DateTime.utc(now.year, now.month, now.day)
+          .difference(DateTime.utc(picked.year, picked.month, picked.day))
+          .inDays;
+      final index = (13 - daysAgo).clamp(0, 13);
+      final position = _scrollController.position;
+      final offset = (20 + 54 * index + 24 - position.viewportDimension / 2)
+          .clamp(0.0, position.maxScrollExtent);
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _scrollController.jumpTo(offset);
+      } else {
+        _scrollController.animateTo(offset,
+            duration: const Duration(milliseconds: 230), curve: Curves.easeOut);
+      }
+    });
   }
 }
 

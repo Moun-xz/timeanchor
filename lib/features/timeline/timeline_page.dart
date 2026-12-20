@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intl/intl.dart';
 import 'dart:async';
+import '../../core/accounts/history_backup.dart';
+import '../../core/accounts/profile.dart';
 import '../../core/database/app_database.dart';
 import '../../core/services/maintenance_service.dart';
 import '../../core/services/usage_stats_service.dart';
@@ -15,6 +17,7 @@ import 'widgets/date_selector.dart';
 import '../goals/widgets/permission_status_banner.dart';
 import '../../core/utils/time_formatter.dart';
 import '../../core/widgets/page_header.dart';
+import '../../core/widgets/usage_label_sheet.dart';
 
 // 当前选中日期 Provider
 // 统一归一化到当天零点：这个值同时用作 dailyRecordsProvider 的缓存 key，
@@ -449,7 +452,7 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
 
     final now = DateTime.now();
     final key =
-        'history_backfill_v2_${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+        '${Profile.id}history_backfill_v2_${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
     // 标记必须在**回填成功之后**才写。
     // 之前是先写标记再回填：回填中途 App 被杀（或一天失败），
@@ -497,21 +500,28 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
     // 今天只查到此刻；历史日期查整天。这里查询区间是左闭右开，
     // 与数据库侧 [dayStart, nextDayStart) 的口径保持一致。
     final to = dayEnd.isAfter(now) ? now : dayEnd;
-    final existingRecords = await db.getUsageStatsRecordsByDate(dayStart);
+    final cutoff = await db.historyCutoff();
+    final old = await db.getUsageStatsRecordsByDate(dayStart);
+    if (to.millisecondsSinceEpoch <= cutoff) {
+      return _DaySyncResult(detailRecordCount: old.length, systemAppCount: 0);
+    }
+    final existingRecords = old.where((r) => r.startTime >= cutoff).toList();
+    final from = dayStart.millisecondsSinceEpoch < cutoff
+        ? DateTime.fromMillisecondsSinceEpoch(cutoff)
+        : dayStart;
 
     // Step 1: 从事件流还原这一天的全部前台会话。
     // 这份会话同时是时间轴、概览、统计页和 AI 上下文的唯一数据源，
     // 不再另外查 queryUsageStats 的日累计值（历史日期会串到今天）。
     // 排除明细（桌面/系统界面/本应用/碎片）用于概览卡的口径说明。
 
-    final query =
-        await service.queryUsageSessionsDetailed(from: dayStart, to: to);
+    final query = await service.queryUsageSessionsDetailed(from: from, to: to);
     final sessions = query.sessions;
     if (mounted) {
-      final normalizedDay = DateTime(dayStart.year, dayStart.month, dayStart.day);
-      final summaryMap =
-          Map<DateTime, UsageExcludedSummary>.from(
-              ref.read(usageExcludedSummaryProvider));
+      final normalizedDay =
+          DateTime(dayStart.year, dayStart.month, dayStart.day);
+      final summaryMap = Map<DateTime, UsageExcludedSummary>.from(
+          ref.read(usageExcludedSummaryProvider));
       summaryMap[normalizedDay] = query.excluded;
       ref.read(usageExcludedSummaryProvider.notifier).state = summaryMap;
     }
@@ -527,7 +537,10 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
     }
 
     // Step 2: 转换成待落库记录
-    final newRecords = service.convertSessionsToRecords(sessions, dayStart);
+    final newRecords = service
+        .convertSessionsToRecords(sessions, dayStart)
+        .where((r) => r.startTime.value >= cutoff)
+        .toList();
     // 如果事件都小于 1 秒或被系统弹层过滤光，不能拿空列表去清空已有数据。
     // 此时系统汇总可能仍有值，页面应显示「有系统汇总、无详细时间轴」。
     if (newRecords.isEmpty) {
@@ -565,8 +578,8 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
     )) {
       AppLogger.warning(
         'Rebuild for $dayStart would shrink usage data '
-        '(${existingRecords.length} -> ${newRecords.length} records), '
-        'ROM event stream likely trimmed; keep existing data',
+            '(${existingRecords.length} -> ${newRecords.length} records), '
+            'ROM event stream likely trimmed; keep existing data',
         'Timeline',
       );
       return _DaySyncResult(
@@ -575,9 +588,6 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
       );
     }
 
-    // Step 4: 记录删除前先把标签映射按「包名 + 开始时间」存下来
-    final labelMappings = await _collectLabelMappings(db, existingRecords);
-
     // Step 5-8: 清空重写 → 标签贴回 → 固化补挂 → 日统计，全部在一个事务里。
     //
     // 事务边界必须覆盖到标签归位为止：如果只包清库+插入，插入成功而标签
@@ -585,7 +595,10 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
     // 用户标签**永久丢失**。整体失败时回滚到「旧记录 + 旧标签 + 旧统计」
     // 的完整状态，下轮同步原样重来。
     await db.transaction(() async {
-      await db.clearUsageStatsRecordsForDate(dayStart);
+      // 读标签也必须在重写事务中，否则并发保存的用户标注可能丢失。
+      final labelMappings = await _collectLabelMappings(db, existingRecords);
+      if (!mounted || await db.historyCutoff() != cutoff) return;
+      await db.clearUsageStatsRecordsForDate(dayStart, since: cutoff);
       await db.insertRecords(newRecords);
 
       if (labelMappings.isNotEmpty) {
@@ -658,8 +671,8 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
   ) async {
     if (records.isEmpty) return {};
     // 一次批量查出所有映射，替代逐条 getLabelsByRecord 的 N+1 往返
-    final allMappings =
-        await db.getAllLabelMappingsByRecordIds(records.map((r) => r.id).toList());
+    final allMappings = await db
+        .getAllLabelMappingsByRecordIds(records.map((r) => r.id).toList());
     if (allMappings.isEmpty) return {};
 
     final keyOf = (AppUsageRecord r) => '${r.packageName}|${r.startTime}';
@@ -800,9 +813,22 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
   }
 
   Widget _buildEmpty(BuildContext context) {
+    final filtered = ref.watch(selectedFilterLabelProvider) != null;
+    if (filtered) {
+      return AppEmptyState(
+        icon: Icons.filter_alt_off_outlined,
+        title: '这一天没有匹配的记录',
+        description: '可切换日期，或清除标签筛选查看全部应用。',
+        action: OutlinedButton(
+          onPressed: () =>
+              ref.read(selectedFilterLabelProvider.notifier).state = null,
+          child: const Text('清除筛选'),
+        ),
+      );
+    }
     return AppEmptyState(
       icon: Icons.timeline_rounded,
-      title: '今天还没有使用记录',
+      title: '这一天还没有使用记录',
       description: '授权「使用情况访问」后，回到这里会自动同步；'
           '也可以点下面的按钮，把最近 7 天的系统事件重新还原一次。',
       action: OutlinedButton.icon(
@@ -819,8 +845,10 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
       context: context,
       isScrollControlled: true,
       // 背景/圆角/拖动条由主题的 bottomSheetTheme 统一提供
-      builder: (context) => Padding(
-        padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+      useSafeArea: true,
+      builder: (sheetContext) => SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+            24, 0, 24, 24 + MediaQuery.paddingOf(sheetContext).bottom),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -870,7 +898,7 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
             // 编辑标签按钮
             FilledButton.tonal(
               onPressed: () {
-                Navigator.pop(context);
+                Navigator.pop(sheetContext);
                 _showTagBottomSheet(context, segment);
               },
               child: const Row(
@@ -888,180 +916,21 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
     );
   }
 
-  void _showTagBottomSheet(BuildContext context, TimelineSegment segment) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      // 不能写 Colors.transparent：弹层自身背景与顶部圆角都由主题的
-      // bottomSheetTheme 提供，这里再置透明会让整块浮层变成透明板，
-      // 底下的时间轴与底部导航直接透出来，文字互相压字。
-      builder: (_) => TagBottomSheet(segment: segment),
-    );
-  }
-}
-
-// 打标签底部弹层（简化版，详细在 tags feature 中）
-class TagBottomSheet extends ConsumerStatefulWidget {
-  final TimelineSegment segment;
-  const TagBottomSheet({super.key, required this.segment});
-
-  @override
-  ConsumerState<TagBottomSheet> createState() => _TagBottomSheetState();
-}
-
-class _TagBottomSheetState extends ConsumerState<TagBottomSheet> {
-  bool _pinLabel = false; // 是否固化标签
-  // 标签列表的 future 必须缓存在 State 里：写在 build 里的话，勾选/取消
-  // 固化的每次 setState 都会产生新 Future，列表闪回加载圈并重查数据库。
-  late final Future<List<UserLabel>> _labelsFuture =
-      ref.read(databaseProvider).getAllLabels();
-
-  @override
-  void initState() {
-    super.initState();
-    _loadPinned();
-  }
-
-  /// 回显这个包名当前是否已固化：不读的话勾选框永远从「未勾」开始，
-  /// 用户看不到自己之前设过什么，也没法判断该不该取消。
-  Future<void> _loadPinned() async {
-    final db = ref.read(databaseProvider);
-    final pinnedId =
-        await db.getPinnedLabelId(widget.segment.first.packageName);
-    if (!mounted) return;
-    setState(() => _pinLabel = pinnedId != null);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final db = ref.watch(databaseProvider);
-
-    // ✅ 修复 bottom overflowed：用 ConstrainedBox + SingleChildScrollView 限制最大高度
-    final viewInsets = MediaQuery.of(context).viewInsets.bottom;
-    final screenHeight = MediaQuery.of(context).size.height;
-
-    // 背景/圆角/拖动条由主题的 bottomSheetTheme 统一提供
-    return Container(
-      // ✅ 限制最大高度为屏幕60%，避免标签过多时溢出
-      constraints: BoxConstraints(
-        maxHeight: screenHeight * 0.6,
+  Future<void> _showTagBottomSheet(
+      BuildContext context, TimelineSegment segment) async {
+    final changed = await UsageLabelSheet(
+      record: segment.first.copyWith(
+        startTime: segment.start,
+        endTime: segment.end,
+        duration: segment.duration,
       ),
-      padding: EdgeInsets.only(
-        left: 20,
-        right: 20,
-        top: 4,
-        bottom: viewInsets + 24,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '为「${widget.segment.first.appName}」打标签',
-              style: theme.textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            Text(
-              widget.segment.duration.formatDuration(),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
-              ),
-            ),
-            Text(
-              '${widget.segment.start.formatTime()} - ${widget.segment.end.formatTime()}'
-              '（${widget.segment.records.length} 段记录）',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // 固化标签选项
-            CheckboxListTile(
-              title: const Text('📌 固化此标签'),
-              subtitle: Text(
-                '该包名下次将自动打上此标签',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
-                ),
-              ),
-              value: _pinLabel,
-              onChanged: (value) {
-                setState(() {
-                  _pinLabel = value ?? false;
-                });
-              },
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-            ),
-            const SizedBox(height: 12),
-
-            // 标签列表
-            FutureBuilder<List<UserLabel>>(
-              future: _labelsFuture,
-              builder: (context, snapshot) {
-                if (!snapshot.hasData) return const CircularProgressIndicator();
-                final labels = snapshot.data!;
-                return Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: labels
-                      .map((label) => _LabelChip(
-                            label: label,
-                            onTap: () async {
-                              // 整段一起打标签：合并段可能覆盖十几条原始记录，
-                              // 只打第一条会导致「界面显示 1 小时、统计只算 30 秒」。
-                              await db.tagRecords(
-                                recordIds: widget.segment.records
-                                    .map((record) => record.id)
-                                    .toList(),
-                                labelId: label.id,
-                              );
-
-                              // 固化关系：勾了就保存，取消勾选要能真正解绑，
-                              // 否则用户没法撤销「下次自动打上」的承诺
-                              if (_pinLabel) {
-                                await db.pinLabel(
-                                    widget.segment.first.packageName, label.id);
-                              } else {
-                                await db.unpinLabel(
-                                    widget.segment.first.packageName);
-                              }
-
-                              // 用记录自己的日期，而不是「今天」。
-                              // 查看历史日期时打标签，原来刷新的是今天的缓存，
-                              // 结果色块不变、还顺手重算了今天的数据。
-                              final recordDay = DateTime(
-                                widget.segment.first.date.year,
-                                widget.segment.first.date.month,
-                                widget.segment.first.date.day,
-                              );
-
-                              // 立即重新计算统计（用于趋势图）
-                              await db.refreshDailyStat(recordDay);
-
-                              // ✅ 失效时间轴数据 Provider
-                              ref.invalidate(dailyRecordsProvider(recordDay));
-                              // ✅ 失效统计页饼图 Provider，确保标签分布立即更新
-                              ref.invalidate(dailyAppStatsProvider(recordDay));
-
-                              AppLogger.debug(
-                                  'Label applied${_pinLabel ? ' and pinned' : ''} and UI refreshed',
-                                  'Timeline');
-                              if (context.mounted) Navigator.pop(context);
-                            },
-                          ))
-                      .toList(),
-                );
-              },
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
+      recordIds: [for (final r in segment.records) r.id],
+      timelineStarts: [for (final r in segment.records) r.startTime],
+    ).show(context);
+    if (!mounted || changed != true) return;
+    final day = startOfDay(segment.first.date);
+    ref.invalidate(dailyRecordsProvider(day));
+    ref.invalidate(dailyAppStatsProvider(day));
   }
 }
 
@@ -1108,51 +977,14 @@ class _DetailRow extends StatelessWidget {
   }
 }
 
-class _LabelChip extends StatelessWidget {
-  final UserLabel label;
-  final VoidCallback onTap;
-  const _LabelChip({required this.label, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final color = Color(label.color);
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.12),
-          border: Border.all(color: color.withValues(alpha: 0.3)),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(label.emoji, style: const TextStyle(fontSize: 16)),
-            const SizedBox(width: 6),
-            Text(
-              label.name,
-              style: TextStyle(
-                color: color,
-                fontWeight: FontWeight.w600,
-                fontSize: 13,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// 时间轴顶部的标签筛选条。
 ///
 /// 用一行可横向滚动的 chip 代替原来的整行下拉框：
 /// 高度从约 60 降到 34，不再是一块压住内容的灰色色块，
 /// 而且当前筛选了哪个标签直接可见。
 final _filterLabelsProvider =
-    FutureProvider.autoDispose<List<UserLabel>>((ref) async {
-  return ref.watch(databaseProvider).getAllLabels();
+    StreamProvider.autoDispose<List<UserLabel>>((ref) {
+  return ref.watch(databaseProvider).watchAllLabels();
 });
 
 class _LabelFilterBar extends ConsumerWidget {
@@ -1224,44 +1056,52 @@ class _LabelFilterBar extends ConsumerWidget {
     required VoidCallback onTap,
   }) {
     final theme = Theme.of(context);
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected
-              ? color.withValues(alpha: 0.16)
-              : theme.colorScheme.surfaceContainerHighest
-                  .withValues(alpha: 0.4),
-          borderRadius: BorderRadius.circular(17),
-          border: Border.all(
-            color:
-                selected ? color.withValues(alpha: 0.55) : Colors.transparent,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (emoji != null) ...[
-              Text(emoji, style: const TextStyle(fontSize: 13)),
-              const SizedBox(width: 4),
-            ],
-            Text(
-              label,
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontSize: 12,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-                color: selected
-                    ? color
-                    : theme.colorScheme.onSurface.withValues(alpha: 0.7),
+    return Semantics(
+        selected: selected,
+        button: true,
+        child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(17),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: selected
+                      ? color.withValues(alpha: 0.16)
+                      : theme.colorScheme.surfaceContainerHighest
+                          .withValues(alpha: 0.4),
+                  borderRadius: BorderRadius.circular(17),
+                  border: Border.all(
+                    color: selected
+                        ? color.withValues(alpha: 0.55)
+                        : Colors.transparent,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (emoji != null) ...[
+                      Text(emoji, style: const TextStyle(fontSize: 13)),
+                      const SizedBox(width: 4),
+                    ],
+                    Text(
+                      label,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 12,
+                        fontWeight:
+                            selected ? FontWeight.w600 : FontWeight.normal,
+                        color: selected
+                            ? theme.colorScheme.onSurface
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
-        ),
-      ),
-    );
+            )));
   }
 }
 

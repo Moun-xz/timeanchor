@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import '../accounts/profile.dart';
 
 import 'llm_service.dart';
 
@@ -17,8 +18,8 @@ import 'llm_service.dart';
 class ChatHistoryStore {
   ChatHistoryStore._();
 
-  static const _key = 'ai_chat_history_v1';
-  static const _savedAtKey = 'ai_chat_history_saved_at_v1';
+  static String get _key => Profile.key('ai_chat_history_v1');
+  static String get _savedAtKey => Profile.key('ai_chat_history_saved_at_v1');
   static const int maxTurns = 40;
   static const Duration expiry = Duration(days: 7);
 
