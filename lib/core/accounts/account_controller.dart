@@ -27,8 +27,13 @@ class AccountController extends ChangeNotifier {
   CloudInfo? info;
   String? error;
   String? progress;
+
+  /// Shown once after registration or after setting up recovery for an
+  /// existing account. Never persisted in plain text.
+  String? recoveryCode;
   int generation = 0;
   bool get busy => progress != null;
+  bool get recoveryEnabled => info?.recovery ?? false;
   bool get automatic => prefs.getBool(Profile.key('auto_backup')) ?? false;
   int get knownRevision => prefs.getInt(Profile.key('revision')) ?? 0;
   bool get conflict => info != null && info!.rev != knownRevision;
@@ -103,8 +108,25 @@ class AccountController extends ChangeNotifier {
         final old = database.value;
         await old.requireIdle();
         final keys = await BackupKeys.derive(name, password);
-        final (target, remote) =
-            await api.signIn(name, keys, register: register);
+        late final (Session, CloudInfo) result;
+        if (register) {
+          final code = BackupKeys.generateRecoveryCode();
+          final recoveryKeys = await BackupKeys.deriveRecovery(name, code);
+          final keyPw =
+              await wrapBackupKey(keys.key, keys.key, name, 'password');
+          final keyRec =
+              await wrapBackupKey(keys.key, recoveryKeys.key, name, 'recovery');
+          result = await api.signIn(name, keys,
+              register: true,
+              recoveryCredential: recoveryKeys.credential,
+              keyPw: keyPw,
+              keyRec: keyRec,
+              backupKey: keys.key);
+          recoveryCode = code;
+        } else {
+          result = await api.signIn(name, keys, register: false);
+        }
+        final (target, remote) = result;
         if (session != null) {
           if (session!.id != target.id) throw const BackupIssue('请先退出当前账号');
           await storage.write(
@@ -125,6 +147,53 @@ class AccountController extends ChangeNotifier {
           rethrow;
         }
       });
+
+  Future<bool> recover(String name, String recoveryCode, String newPassword) =>
+      _run('正在找回密码', () async {
+        if (session != null) throw const BackupIssue('请先退出当前账号');
+        await database.value.requireIdle();
+        final code = BackupKeys.normalizeRecoveryCode(recoveryCode);
+        final recoveryKeys = await BackupKeys.deriveRecovery(name, code);
+        final keyRec = await api.recoveryKey(name, recoveryKeys.credential);
+        final backupKey =
+            await unwrapBackupKey(keyRec, recoveryKeys.key, name, 'recovery');
+        final keys = await BackupKeys.derive(name, newPassword);
+        final keyPw =
+            await wrapBackupKey(backupKey, keys.key, name, 'password');
+        final (target, remote) = await api.recover(
+            name, recoveryKeys.credential, keys.credential, keyPw, backupKey);
+        final next = AppDatabase(profileId: target.id);
+        try {
+          await _activate(next, target, remote);
+        } catch (_) {
+          await next.close();
+          rethrow;
+        }
+        this.recoveryCode = null;
+      });
+
+  Future<bool> enableRecovery() => _run('正在生成恢复码', () async {
+        final user = session!;
+        final code = BackupKeys.generateRecoveryCode();
+        final recoveryKeys = await BackupKeys.deriveRecovery(user.name, code);
+        final keyRec = await wrapBackupKey(
+            user.key, recoveryKeys.key, user.name, 'recovery');
+        await api.setupRecovery(user, recoveryKeys.credential, keyRec);
+        recoveryCode = code;
+        info = CloudInfo({
+          'rev': info?.rev ?? 0,
+          'saved': info?.saved ?? 0,
+          'bytes': info?.bytes ?? 0,
+          'recovery': true,
+        });
+      });
+
+  void clearRecoveryCode() {
+    if (recoveryCode == null) return;
+    recoveryCode = null;
+    notifyListeners();
+  }
+
   Future<bool> refresh() => _run('正在查询云端', () async {
         info = await api.metadata(session!);
       });
@@ -211,6 +280,7 @@ class AccountController extends ChangeNotifier {
             error = '已在本机退出。网络不可用，服务器会话将在到期后失效';
           }
         }
+        recoveryCode = null;
         await storage.delete(key: 'session_${user.id}');
         await _activate(AppDatabase(), null, null);
       });

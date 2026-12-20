@@ -55,3 +55,53 @@ test('accounts, revision conflicts, backup ownership, persistence, deletion and 
   assert.notEqual(fresh.id,a.id);assert.equal(fresh.rev,0);
   await call('me','GET',200,null,b.token);
 });
+
+test('email registration, recovery setup, wrapped keys and password reset', async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'timeanchor-recovery-'));
+  const file=join(dir,'accounts.sqlite');
+  const s=service(file);
+  await new Promise(r=>s.listen(0,'127.0.0.1',r));
+  const base='http://127.0.0.1:'+s.address().port+'/timeanchor/v1/';
+  t.after(async()=>{await new Promise(r=>s.close(r));rmSync(dir,{recursive:true,force:true})});
+  const call=async(action,method,code,data,token)=>{
+    const headers={};
+    if(token)headers.authorization='Bearer '+token;
+    if(data)headers['content-type']='application/json';
+    const r=await fetch(base+action,{method,headers,body:data?JSON.stringify(data):undefined});
+    assert.equal(r.status,code,method+' '+action);
+    return r.json();
+  };
+  const wrapped=()=>randomBytes(60).toString('base64');
+  const email='student@example.com';
+  const rec={recoveryCredential:randomBytes(32).toString('hex'),keyPw:wrapped(),keyRec:wrapped()};
+  const firstCredential=randomBytes(32).toString('hex');
+  const first=await call('register','POST',200,{name:email,credential:firstCredential,...rec});
+  assert.equal(first.recovery,true);
+  assert.equal(first.keyPw,rec.keyPw);
+  const login=await call('login','POST',200,{name:email,credential:firstCredential});
+  assert.equal(login.keyPw,rec.keyPw);
+  await call('login','POST',401,{name:email,credential:randomBytes(32).toString('hex')});
+  await call('recovery/key','POST',403,{name:email,recoveryCredential:randomBytes(32).toString('hex')});
+  const key=await call('recovery/key','POST',200,{name:email,recoveryCredential:rec.recoveryCredential});
+  assert.equal(key.keyRec,rec.keyRec);
+  const newCredential=randomBytes(32).toString('hex');
+  const newKeyPw=wrapped();
+  const reset=await call('recovery/complete','POST',200,{
+    name:email,recoveryCredential:rec.recoveryCredential,
+    newCredential,newKeyPw,
+  });
+  assert.equal(reset.keyPw,newKeyPw);
+  assert.equal(reset.recovery,true);
+  await call('me','GET',401,null,first.token);
+  await call('login','POST',401,{name:email,credential:firstCredential});
+  const after=await call('login','POST',200,{name:email,credential:newCredential});
+  assert.equal(after.keyPw,newKeyPw);
+
+  const legacyCredential=randomBytes(32).toString('hex');
+  const legacy=await call('register','POST',200,{name:'legacy_user',credential:legacyCredential});
+  assert.equal(legacy.recovery,false);
+  const setup={recoveryCredential:randomBytes(32).toString('hex'),keyRec:wrapped()};
+  await call('recovery/setup','POST',200,setup,legacy.token);
+  const legacyKey=await call('recovery/key','POST',200,{name:'legacy_user',recoveryCredential:setup.recoveryCredential});
+  assert.equal(legacyKey.keyRec,setup.keyRec);
+});

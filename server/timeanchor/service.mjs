@@ -12,6 +12,13 @@ const random = () => randomBytes(32).toString('hex');
 const fail = status => { throw Object.assign(new Error(), {status}); };
 const maxBytes = 6 * 1024 * 1024;
 const lifetime = 30 * 86400 * 1000;
+const emailPattern = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+const validName = name => typeof name === 'string' && name.length <= 254 &&
+  (emailPattern.test(name) || /^[a-z0-9_]{4,32}$/.test(name));
+const validCredential = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const keyBlob = value => typeof value === 'string' &&
+  value.length === 80 && /^[A-Za-z0-9+/]+$/.test(value) &&
+  Buffer.from(value, 'base64').length === 60;
 async function body(req, mime, max) {
   if (req.headers['content-type']?.split(';')[0] !== mime) fail(415);
   const length = Number(req.headers['content-length']);
@@ -29,10 +36,14 @@ async function body(req, mime, max) {
 export function service(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;');
-  db.exec('CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, verifier BLOB NOT NULL, created INTEGER NOT NULL);'+
+  db.exec('CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, verifier BLOB NOT NULL, created INTEGER NOT NULL, key_pw TEXT, key_rec TEXT, recovery_salt TEXT, recovery_hash BLOB);'+
     'CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, uid TEXT REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);'+
     'CREATE INDEX IF NOT EXISTS sessions_uid ON sessions(uid);'+
     'CREATE TABLE IF NOT EXISTS backups (uid TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, rev INTEGER NOT NULL, saved INTEGER NOT NULL, payload BLOB NOT NULL);');
+  const columns = new Set(db.prepare('PRAGMA table_info(users)').all().map(c => c.name));
+  for (const [name, type] of [['key_pw','TEXT'],['key_rec','TEXT'],['recovery_salt','TEXT'],['recovery_hash','BLOB']]) {
+    if (!columns.has(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
+  }
   const query = text => db.prepare(text);
   const buckets = new Map();
   function limit(key, count, windowMs=60000) {
@@ -49,7 +60,15 @@ export function service(file) {
     if (++b.n>count) fail(429);
   }
   const metadata = id => query('SELECT rev,saved,length(payload) AS bytes FROM backups WHERE uid=?').get(id) ?? {rev:0,saved:0,bytes:0};
-  const identity = (id,name) => ({id,name,...metadata(id)});
+  const recoveryEnabled = id => !!query('SELECT key_rec FROM users WHERE id=?').get(id)?.key_rec;
+  const identity = (id,name) => ({id,name,...metadata(id),recovery:recoveryEnabled(id)});
+  function issueSession(id) {
+    const token=random();
+    query('DELETE FROM sessions WHERE expires<=?').run(Date.now());
+    query('DELETE FROM sessions WHERE uid=? AND token NOT IN (SELECT token FROM sessions WHERE uid=? ORDER BY expires DESC LIMIT 4)').run(id,id);
+    query('INSERT INTO sessions VALUES (?,?,?)').run(digest(token),id,Date.now()+lifetime);
+    return token;
+  }
   let jobs=0, uploads=0;
   const server = createServer({requestTimeout:60000,headersTimeout:10000},async (req,res)=>{
     res.setHeader('Cache-Control','no-store');
@@ -72,30 +91,68 @@ export function service(file) {
         limit('auth:'+ip,30);
         if(register) limit('signup:'+ip,15,600000);
         let input;
-        try {input=JSON.parse((await body(req,'application/json',1024)).toString())} catch(e){fail(e.status??400)}
-        const {name,credential}=input??{};
-        if(typeof name!=='string'|| !/^[a-z0-9_]{4,32}$/.test(name) ||
-            typeof credential!=='string' || !/^[a-f0-9]{64}$/.test(credential)) fail(400);
+        try {input=JSON.parse((await body(req,'application/json',2048)).toString())} catch(e){fail(e.status??400)}
+        const {name,credential,recoveryCredential,keyPw,keyRec}=input??{};
+        if(!validName(name) || !validCredential(credential)) fail(400);
+        let recovery=null;
+        if(register && (recoveryCredential!==undefined || keyPw!==undefined || keyRec!==undefined)) {
+          if(!validCredential(recoveryCredential) || !keyBlob(keyPw) || !keyBlob(keyRec)) fail(400);
+          recovery={recoveryCredential,keyPw,keyRec};
+        }
         limit('name:'+name,12);
         if (jobs>=3) fail(429);
-        const user=query('SELECT id,salt,verifier FROM users WHERE name=?').get(name);
+        const user=query('SELECT id,salt,verifier,key_pw FROM users WHERE name=?').get(name);
         const salt=user?.salt??random();
         let check;
         jobs++;
         try {check=await hash(credential,salt)} finally {jobs--}
         let id=user?.id;
+        let recoverySalt=null,recoveryHash=null;
         if(register) {
           if(user || query('SELECT 1 FROM users WHERE name=?').get(name)) fail(409);
           if(query('SELECT count(*) AS n FROM users').get().n>=10000)fail(507);
           id=random();
-          query('INSERT INTO users VALUES (?,?,?,?,?)').run(id,name,salt,check,Date.now());
+          if(recovery) {
+            if(jobs>=3) fail(429);
+            recoverySalt=random();
+            jobs++;
+            try {recoveryHash=await hash(recovery.recoveryCredential,recoverySalt)} finally {jobs--}
+          }
+          query('INSERT INTO users (id,name,salt,verifier,created,key_pw,key_rec,recovery_salt,recovery_hash) VALUES (?,?,?,?,?,?,?,?,?)')
+            .run(id,name,salt,check,Date.now(),recovery?.keyPw??null,recovery?.keyRec??null,recoverySalt,recoveryHash);
         } else if(!user || !timingSafeEqual(check,user.verifier) ||
                   !query('SELECT 1 FROM users WHERE id=?').get(id)) fail(401);
-        const token=random();
-        query('DELETE FROM sessions WHERE expires<=?').run(Date.now());
-        query('DELETE FROM sessions WHERE uid=? AND token NOT IN (SELECT token FROM sessions WHERE uid=? ORDER BY expires DESC LIMIT 4)').run(id,id);
-        query('INSERT INTO sessions VALUES (?,?,?)').run(digest(token),id,Date.now()+lifetime);
-        return send(200,{...identity(id,name),token});
+        const token=issueSession(id);
+        const wrappedKeyPw=register ? recovery?.keyPw : user.key_pw;
+        return send(200,{...identity(id,name),token,...(wrappedKeyPw?{keyPw:wrappedKeyPw}:{})});
+      }
+      if (method==='POST' && (action==='recovery/key'||action==='recovery/complete')) {
+        const complete=action==='recovery/complete';
+        limit('recovery:'+ip,20);
+        let input;
+        try {input=JSON.parse((await body(req,'application/json',2048)).toString())} catch(e){fail(e.status??400)}
+        const {name,recoveryCredential,newCredential,newKeyPw}=input??{};
+        if(!validName(name) || !validCredential(recoveryCredential)) fail(400);
+        if(complete && (!validCredential(newCredential) || !keyBlob(newKeyPw))) fail(400);
+        limit('recovery-name:'+name,12);
+        if(jobs>=3) fail(429);
+        const user=query('SELECT id,recovery_salt,recovery_hash,key_rec FROM users WHERE name=?').get(name);
+        if(!user || !user.recovery_salt || !user.recovery_hash || !user.key_rec) fail(404);
+        let recoveryCheck;
+        jobs++;
+        try {recoveryCheck=await hash(recoveryCredential,user.recovery_salt)} finally {jobs--}
+        if(!timingSafeEqual(recoveryCheck,user.recovery_hash)) fail(403);
+        if(!complete) return send(200,{keyRec:user.key_rec});
+        const salt=random();
+        if(jobs>=3) fail(429);
+        let verifier;
+        jobs++;
+        try {verifier=await hash(newCredential,salt)} finally {jobs--}
+        query('UPDATE users SET salt=?,verifier=?,key_pw=? WHERE id=?')
+          .run(salt,verifier,newKeyPw,user.id);
+        query('DELETE FROM sessions WHERE uid=?').run(user.id);
+        const token=issueSession(user.id);
+        return send(200,{...identity(user.id,name),token,keyPw:newKeyPw});
       }
       const token=/^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization??'')?.[1];
       if (!token) fail(401);
@@ -110,6 +167,21 @@ export function service(file) {
       if(action==='logout' && method==='POST'){
         query('DELETE FROM sessions WHERE token=?').run(session);
         return send(200,{ok:true});
+      }
+      if(action==='recovery/setup' && method==='POST'){
+        limit('setup:'+id,6);
+        let input;
+        try {input=JSON.parse((await body(req,'application/json',2048)).toString())} catch(e){fail(e.status??400)}
+        if(!validCredential(input?.recoveryCredential) || !keyBlob(input?.keyRec)) fail(400);
+        const recoverySalt=random();
+        if(jobs>=3) fail(429);
+        let recoveryHash;
+        jobs++;
+        try {recoveryHash=await hash(input.recoveryCredential,recoverySalt)} finally {jobs--}
+        auth();
+        query('UPDATE users SET key_rec=?,recovery_salt=?,recovery_hash=? WHERE id=?')
+          .run(input.keyRec,recoverySalt,recoveryHash,id);
+        return send(200,{ok:true,recovery:true});
       }
       if(action==='backup' && method==='GET'){
         limit('read:'+id,20);

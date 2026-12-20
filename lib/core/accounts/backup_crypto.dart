@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'history_backup.dart';
@@ -13,12 +14,18 @@ class BackupKeys {
   const BackupKeys(this.credential, this.key);
 
   static Future<BackupKeys> derive(String name, String password) =>
+      _derive(name, password, 'timeanchor/v1/$name');
+
+  static Future<BackupKeys> deriveRecovery(String name, String code) => _derive(
+      name, normalizeRecoveryCode(code), 'timeanchor/recovery/v1/$name');
+
+  static Future<BackupKeys> _derive(String name, String secret, String salt) =>
       Isolate.run(() async {
         final root = await Pbkdf2(
                 macAlgorithm: Hmac.sha256(), iterations: 600000, bits: 256)
             .deriveKey(
-                secretKey: SecretKey(utf8.encode(password)),
-                nonce: utf8.encode('timeanchor/v1/$name'));
+                secretKey: SecretKey(utf8.encode(secret)),
+                nonce: utf8.encode(salt));
         Future<List<int>> sub(String purpose) async => (await Hmac.sha256()
                 .calculateMac(utf8.encode(purpose), secretKey: root))
             .bytes;
@@ -27,7 +34,55 @@ class BackupKeys {
             .join();
         return BackupKeys(auth, base64Encode(await sub('backup')));
       });
+
+  static String generateRecoveryCode() {
+    final random = Random.secure();
+    final raw = List<int>.generate(12, (_) => random.nextInt(256))
+        .map((value) => value.toRadixString(16).padLeft(2, '0'))
+        .join()
+        .toUpperCase();
+    return [for (var i = 0; i < raw.length; i += 4) raw.substring(i, i + 4)]
+        .join('-');
+  }
+
+  static String normalizeRecoveryCode(String code) =>
+      code.replaceAll(RegExp(r'[\s-]'), '').toLowerCase();
+
+  static bool validRecoveryCode(String code) =>
+      RegExp(r'^[a-f0-9]{24}$').hasMatch(normalizeRecoveryCode(code));
 }
+
+bool validAccountName(String name) =>
+    RegExp(r'^[a-z0-9_]{4,32}$').hasMatch(name) ||
+    (name.length <= 254 &&
+        RegExp(r'^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$').hasMatch(name));
+
+/// Wraps the 32-byte backup key with a key derived from the password or from
+/// the recovery code. The server only stores this opaque blob.
+Future<String> wrapBackupKey(
+        String backupKey, String wrappingKey, String name, String purpose) =>
+    Isolate.run(() async {
+      if (purpose != 'password' && purpose != 'recovery')
+        throw const FormatException();
+      final box = await AesGcm.with256bits().encrypt(base64Decode(backupKey),
+          secretKey: SecretKey(base64Decode(wrappingKey)),
+          aad: utf8.encode('TABK/$purpose/$name'));
+      return base64Encode(box.concatenation());
+    });
+
+Future<String> unwrapBackupKey(
+        String wrapped, String wrappingKey, String name, String purpose) =>
+    Isolate.run(() async {
+      final raw = base64Decode(wrapped);
+      if (raw.length != 60) throw const FormatException();
+      final box =
+          SecretBox.fromConcatenation(raw, nonceLength: 12, macLength: 16);
+      final key = await AesGcm.with256bits().decrypt(box,
+          secretKey: SecretKey(base64Decode(wrappingKey)),
+          aad: utf8.encode('TABK/$purpose/$name'));
+      if (key.length != 32) throw const FormatException();
+      return base64Encode(key);
+    });
 
 const maxPayload = 6 * 1024 * 1024;
 const _magic = [84, 65, 66, 49]; // TAB1

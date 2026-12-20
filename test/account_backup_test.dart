@@ -108,6 +108,25 @@ void main() {
     Profile.id = 'b' * 64;
     expect(Profile.key('chat'), isNot(first));
   });
+  test('backup key can be wrapped by password and recovery code', () async {
+    final name = 'student@example.com';
+    final keys = await BackupKeys.derive(name, 'correct horse battery');
+    final code = BackupKeys.generateRecoveryCode();
+    expect(BackupKeys.validRecoveryCode(code), isTrue);
+    final recovery = await BackupKeys.deriveRecovery(name, code);
+    final passwordWrapped =
+        await wrapBackupKey(keys.key, keys.key, name, 'password');
+    final recoveryWrapped =
+        await wrapBackupKey(keys.key, recovery.key, name, 'recovery');
+    expect(await unwrapBackupKey(passwordWrapped, keys.key, name, 'password'),
+        keys.key);
+    expect(
+        await unwrapBackupKey(recoveryWrapped, recovery.key, name, 'recovery'),
+        keys.key);
+    await expectLater(
+        unwrapBackupKey(recoveryWrapped, keys.key, name, 'recovery'),
+        throwsA(anything));
+  });
   test('API rejects stale uploads and never redirects bearer tokens', () async {
     final api = CloudApi(
         client: () => MockClient((request) async {
@@ -137,7 +156,7 @@ void main() {
     await t.pumpAndSettle();
     await t.drag(find.byType(ListView), const Offset(0, 440));
     await t.pumpAndSettle();
-    expect(find.textContaining('用户名需为'), findsOneWidget);
+    expect(find.textContaining('请输入邮箱'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 }

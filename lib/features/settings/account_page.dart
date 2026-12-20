@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../core/accounts/account_controller.dart';
+import '../../core/accounts/backup_crypto.dart';
 import '../../core/accounts/history_backup.dart';
 
 class AccountTile extends StatelessWidget {
@@ -54,11 +56,16 @@ class AccountPage extends StatefulWidget {
 class _AccountPageState extends State<AccountPage> {
   final name = TextEditingController(),
       password = TextEditingController(),
-      repeat = TextEditingController();
+      repeat = TextEditingController(),
+      recoveryName = TextEditingController(),
+      recoveryCode = TextEditingController(),
+      newPassword = TextEditingController(),
+      newRepeat = TextEditingController();
   bool register = false,
       copyGuest = false,
       visible = false,
       reauth = false,
+      recovering = false,
       canUndo = false;
   String? validation, status;
   @override
@@ -81,6 +88,10 @@ class _AccountPageState extends State<AccountPage> {
     name.dispose();
     password.dispose();
     repeat.dispose();
+    recoveryName.dispose();
+    recoveryCode.dispose();
+    newPassword.dispose();
+    newRepeat.dispose();
     super.dispose();
   }
 
@@ -112,8 +123,12 @@ class _AccountPageState extends State<AccountPage> {
     final username = name.text.trim().toLowerCase();
     final pw = password.text;
     String? problem;
-    if (!RegExp(r'^[a-z0-9_]{4,32}$').hasMatch(username)) {
-      problem = '用户名需为 4 至 32 位字母、数字或下划线';
+    if (!validAccountName(username)) {
+      problem = '请输入邮箱，或 4 至 32 位字母、数字、下划线组成的用户名';
+    } else if (register &&
+        !RegExp(r'^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$')
+            .hasMatch(username)) {
+      problem = '注册请使用有效邮箱地址';
     } else if (pw.trim().length < 10 || pw.length > 128) {
       problem = '密码请使用 10 至 128 个字符';
     } else if (register && pw != repeat.text) {
@@ -127,7 +142,8 @@ class _AccountPageState extends State<AccountPage> {
     if (register &&
         !await confirm(
             '创建时光锚账号？',
-            '用户名和登录验证信息将通过 HTTPS 发送到 mounlab.cn。请妥善保存用户名和密码，忘记密码无法找回加密备份。'
+            '邮箱、登录验证信息和加密备份将通过 HTTPS 发送到 mounlab.cn。'
+                '\n\n注册成功后会显示一次性恢复码。忘记密码时可用恢复码找回；恢复码丢失后，加密备份也无法恢复。请立即保存。'
                 '\n\n${copyGuest ? "会把当前本机历史复制到新账号，原记录仍保留。" : "新账号从空白记录开始。"}登录不会自动上传使用记录。',
             '注册')) return;
     if (!mounted) return;
@@ -140,7 +156,57 @@ class _AccountPageState extends State<AccountPage> {
         reauth = false;
         status = '已登录';
       });
+      final code = accounts.recoveryCode;
+      if (code != null && mounted) {
+        await _showRecoveryCode(code, firstTime: true);
+        accounts.clearRecoveryCode();
+      }
     }
+  }
+
+  Future<void> recoverSubmit() async {
+    FocusScope.of(context).unfocus();
+    final username = recoveryName.text.trim().toLowerCase();
+    final code = recoveryCode.text;
+    final pw = newPassword.text;
+    String? problem;
+    if (!validAccountName(username)) {
+      problem = '请输入注册邮箱或用户名';
+    } else if (!BackupKeys.validRecoveryCode(code)) {
+      problem = '恢复码应为 24 位字母和数字（可带连字符）';
+    } else if (pw.trim().length < 10 || pw.length > 128) {
+      problem = '新密码请使用 10 至 128 个字符';
+    } else if (pw != newRepeat.text) {
+      problem = '两次新密码不一致';
+    }
+    setState(() {
+      validation = problem;
+      status = null;
+    });
+    if (problem != null) return;
+    if (!await confirm(
+        '使用恢复码重置密码？', '将重置登录密码并在这台手机登录该账号。云端加密备份会保留，并用恢复码解锁；旧密码立即失效。', '重置密码'))
+      return;
+    if (!mounted) return;
+    final ok = await accounts.recover(username, code, pw);
+    if (mounted && ok) {
+      newPassword.clear();
+      newRepeat.clear();
+      recoveryCode.clear();
+      setState(() {
+        recovering = false;
+        status = '密码已重置，已登录';
+      });
+    }
+  }
+
+  Future<void> _showRecoveryCode(String code, {bool firstTime = false}) async {
+    if (!mounted) return;
+    await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) =>
+            _RecoveryCodeDialog(code: code, firstTime: firstTime));
   }
 
   Future<void> upload() async {
@@ -232,11 +298,12 @@ class _AccountPageState extends State<AccountPage> {
           autocorrect: false,
           enableSuggestions: false,
           autofillHints: const [AutofillHints.username],
+          keyboardType: TextInputType.emailAddress,
           textInputAction: TextInputAction.next,
-          decoration: const InputDecoration(
-              labelText: '用户名',
-              hintText: '4 至 32 位字母、数字或下划线',
-              prefixIcon: Icon(Icons.person_outline))),
+          decoration: InputDecoration(
+              labelText: register ? '邮箱' : '邮箱或用户名',
+              hintText: register ? 'name@example.com' : '邮箱或用户名',
+              prefixIcon: const Icon(Icons.alternate_email))),
       const SizedBox(height: 14),
       TextField(
           controller: password,
@@ -279,7 +346,19 @@ class _AccountPageState extends State<AccountPage> {
             subtitle: const Text('仅在这台手机复制，保留原记录。'),
             onChanged:
                 busy ? null : (v) => setState(() => copyGuest = v ?? false)),
-      ],
+      ] else if (!reauth)
+        Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+                onPressed: busy
+                    ? null
+                    : () => setState(() {
+                          recovering = true;
+                          recoveryName.text = name.text.trim().toLowerCase();
+                          validation = null;
+                          status = null;
+                        }),
+                child: const Text('忘记密码？'))),
       const SizedBox(height: 20),
       FilledButton(
           onPressed: busy ? null : submit,
@@ -289,8 +368,83 @@ class _AccountPageState extends State<AccountPage> {
             onPressed: busy ? null : () => setState(() => reauth = false),
             child: const Text('返回账号')),
       const SizedBox(height: 14),
-      Text('仅用于时光锚的独立账号。登录后可选择备份或恢复。密码无法找回，请妥善保管。',
+      Text('仅用于时光锚的独立账号。登录后可选择备份或恢复。忘记密码时可用注册时的恢复码找回；旧账号登录后也能设置恢复码。',
           style: theme.textTheme.bodySmall),
+    ];
+  }
+
+  List<Widget> recoveryForm(ThemeData theme) {
+    final busy = accounts.busy;
+    return [
+      Text('用恢复码找回密码',
+          style: theme.textTheme.titleMedium
+              ?.copyWith(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      Text('恢复码在你注册账号或设置恢复时生成，只显示一次。它不是登录密码。',
+          style: theme.textTheme.bodySmall),
+      const SizedBox(height: 18),
+      TextField(
+          controller: recoveryName,
+          enabled: !busy,
+          autocorrect: false,
+          enableSuggestions: false,
+          keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
+          decoration: const InputDecoration(
+              labelText: '注册邮箱或用户名', prefixIcon: Icon(Icons.alternate_email))),
+      const SizedBox(height: 14),
+      TextField(
+          controller: recoveryCode,
+          enabled: !busy,
+          autocorrect: false,
+          enableSuggestions: false,
+          textInputAction: TextInputAction.next,
+          decoration: const InputDecoration(
+              labelText: '恢复码',
+              hintText: 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX',
+              prefixIcon: Icon(Icons.key_outlined))),
+      const SizedBox(height: 14),
+      TextField(
+          controller: newPassword,
+          obscureText: !visible,
+          enabled: !busy,
+          enableSuggestions: false,
+          autocorrect: false,
+          autofillHints: const [AutofillHints.newPassword],
+          textInputAction: TextInputAction.next,
+          decoration: InputDecoration(
+              labelText: '新密码',
+              hintText: '至少 10 个字符',
+              prefixIcon: const Icon(Icons.lock_outline),
+              suffixIcon: IconButton(
+                  tooltip: visible ? '隐藏密码' : '显示密码',
+                  icon: Icon(visible
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined),
+                  onPressed: () => setState(() => visible = !visible)))),
+      const SizedBox(height: 14),
+      TextField(
+          controller: newRepeat,
+          obscureText: true,
+          enabled: !busy,
+          enableSuggestions: false,
+          autocorrect: false,
+          onSubmitted: (_) => recoverSubmit(),
+          textInputAction: TextInputAction.done,
+          decoration: const InputDecoration(
+              labelText: '确认新密码', prefixIcon: Icon(Icons.lock_reset))),
+      const SizedBox(height: 20),
+      FilledButton(
+          onPressed: busy ? null : recoverSubmit, child: const Text('重置密码并登录')),
+      TextButton(
+          onPressed: busy
+              ? null
+              : () => setState(() {
+                    recovering = false;
+                    validation = null;
+                    status = null;
+                  }),
+          child: const Text('返回登录')),
     ];
   }
 
@@ -366,6 +520,28 @@ class _AccountPageState extends State<AccountPage> {
                           '每次成功上传都会替换上一份云端备份。包含应用包名、使用时间、目标、备注、复盘、标签、模板和统计，不含 AI 密钥与对话。数据在手机上加密后上传。',
                           '开启')) return;
                   if (mounted) await accounts.enableAutomatic(v);
+                }),
+      ListTile(
+          leading: const Icon(Icons.key_outlined),
+          title: Text(accounts.recoveryEnabled ? '重新生成恢复码' : '设置恢复码'),
+          subtitle: Text(accounts.recoveryEnabled
+              ? '忘记密码时可凭恢复码找回，旧恢复码将失效'
+              : '当前账号尚未设置找回密码的恢复码'),
+          onTap: busy
+              ? null
+              : () async {
+                  if (accounts.recoveryEnabled &&
+                      !await confirm(
+                          '重新生成恢复码？',
+                          '旧恢复码会立即失效。新恢复码只显示一次，请立即抄写或保存在安全的地方。',
+                          '重新生成')) return;
+                  if (!mounted) return;
+                  final ok = await accounts.enableRecovery();
+                  if (!mounted) return;
+                  if (ok && accounts.recoveryCode != null) {
+                    await _showRecoveryCode(accounts.recoveryCode!);
+                  }
+                  accounts.clearRecoveryCode();
                 }),
       const Divider(),
       ListTile(
@@ -454,12 +630,75 @@ class _AccountPageState extends State<AccountPage> {
                                       message == null &&
                                       !accounts.busy)
                                     Text(status!, textAlign: TextAlign.center),
-                                  if (s == null || reauth)
+                                  if (s == null && recovering)
+                                    ...recoveryForm(theme)
+                                  else if (s == null || reauth)
                                     ...form(theme)
                                   else
                                     ...panel(theme),
                                 ])))),
               ));
         });
+  }
+}
+
+class _RecoveryCodeDialog extends StatefulWidget {
+  const _RecoveryCodeDialog({required this.code, this.firstTime = false});
+  final String code;
+  final bool firstTime;
+  @override
+  State<_RecoveryCodeDialog> createState() => _RecoveryCodeDialogState();
+}
+
+class _RecoveryCodeDialogState extends State<_RecoveryCodeDialog> {
+  bool copied = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      scrollable: true,
+      title: Row(children: [
+        Icon(Icons.key_outlined, color: theme.colorScheme.primary),
+        const SizedBox(width: 8),
+        const Expanded(child: Text('请保存恢复码')),
+      ]),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(
+            widget.firstTime
+                ? '账号已创建。这个恢复码只显示这一次，关闭后不会再次显示。'
+                : '恢复码已生成。这个恢复码只显示这一次，关闭后不会再次显示。',
+            style: theme.textTheme.bodyMedium),
+        const SizedBox(height: 16),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+          decoration: BoxDecoration(
+              color: theme.colorScheme.primaryContainer.withValues(alpha: .55),
+              borderRadius: BorderRadius.circular(14)),
+          child: SelectableText(widget.code,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleMedium?.copyWith(
+                  fontFamily: 'monospace',
+                  letterSpacing: 1.2,
+                  fontWeight: FontWeight.bold)),
+        ),
+        const SizedBox(height: 14),
+        Text('忘记密码时，用恢复码重置密码并继续解密云端备份。恢复码丢失后，加密备份无法恢复；请抄写或保存在密码管理器中，不要发给他人。',
+            style: theme.textTheme.bodySmall),
+      ]),
+      actions: [
+        TextButton.icon(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: widget.code));
+            if (mounted) setState(() => copied = true);
+          },
+          icon: Icon(copied ? Icons.check : Icons.copy_outlined),
+          label: Text(copied ? '已复制' : '复制'),
+        ),
+        FilledButton(
+            onPressed: () => Navigator.pop(context), child: const Text('我已保存')),
+      ],
+    );
   }
 }
